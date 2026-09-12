@@ -1,0 +1,10 @@
+{
+  "description": "Streamlines Ayurvedic patient and doctor portals with simplified records, integrated workflows, and a premium, user-friendly design for efficient healthcare management.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

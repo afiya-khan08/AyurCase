@@ -1,0 +1,250 @@
+@import url('https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&family=Inter:wght@300;400;500;600;700&family=DM+Mono:wght@300;400;500&display=swap');
+@import 'tailwindcss';
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+:root {
+  --cream: #F7F2E8;
+  --cream-dark: #EDE5D0;
+  --forest: #2C4A1E;
+  --forest-light: #3D6B2B;
+  --gold: #B8963E;
+  --gold-light: #D4AE5A;
+  --bark: #6B4226;
+  --bark-light: #8B5E3C;
+  --sage: #7A9E6E;
+  --sage-light: #9BBE8F;
+  --stone: #8C8075;
+  --parchment: #F0E8D5;
+  --text-primary: #1E2D16;
+  --text-secondary: #4A5C3E;
+  --text-muted: #7A8B6E;
+  --border-color: #D4C9B0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: 'Inter', sans-serif;
+  background: var(--cream);
+  color: var(--text-primary);
+}
+
+h1, h2, h3 {
+  font-family: 'Lora', serif;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-color); border-radius: 3px; }
+
+/* Hero Animations */
+@keyframes floatLeaf1 {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); opacity: 0.12; }
+  33% { transform: translate(30px, -40px) rotate(15deg); opacity: 0.18; }
+  66% { transform: translate(-20px, -20px) rotate(-8deg); opacity: 0.10; }
+}
+@keyframes floatLeaf2 {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); opacity: 0.08; }
+  50% { transform: translate(-40px, -60px) rotate(20deg); opacity: 0.16; }
+}
+@keyframes floatLeaf3 {
+  0%, 100% { transform: translate(0, 0) scale(1); opacity: 0.10; }
+  40% { transform: translate(25px, 35px) scale(1.1); opacity: 0.15; }
+  80% { transform: translate(-15px, 20px) scale(0.95); opacity: 0.08; }
+}
+@keyframes shimmer {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 0.6; }
+}
+@keyframes gradientShift {
+  0% { background-position: 0% 0%; }
+  50% { background-position: 100% 100%; }
+  100% { background-position: 0% 0%; }
+}
+@keyframes ripple {
+  0% { transform: scale(0.8); opacity: 0.5; }
+  100% { transform: scale(2.5); opacity: 0; }
+}
+@keyframes fadeSlideUp {
+  from { opacity: 0; transform: translateY(30px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes gentlePulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.02); }
+}
+
+.hero-bg {
+  background: linear-gradient(135deg, #1A2E0E 0%, #2C4A1E 25%, #1E3D12 50%, #2A4820 75%, #162809 100%);
+  background-size: 400% 400%;
+  animation: gradientShift 20s ease infinite;
+}
+
+.leaf-float-1 { animation: floatLeaf1 18s ease-in-out infinite; }
+.leaf-float-2 { animation: floatLeaf2 22s ease-in-out infinite 3s; }
+.leaf-float-3 { animation: floatLeaf3 26s ease-in-out infinite 6s; }
+.leaf-float-4 { animation: floatLeaf1 20s ease-in-out infinite 9s; }
+.leaf-float-5 { animation: floatLeaf2 24s ease-in-out infinite 12s; }
+.shimmer { animation: shimmer 4s ease-in-out infinite; }
+
+.fade-up { animation: fadeSlideUp 0.7s ease both; }
+.fade-up-2 { animation: fadeSlideUp 0.7s ease 0.15s both; }
+.fade-up-3 { animation: fadeSlideUp 0.7s ease 0.30s both; }
+.fade-up-4 { animation: fadeSlideUp 0.7s ease 0.45s both; }
+
+.card-hover {
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+.card-hover:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 40px rgba(44, 74, 30, 0.15);
+}
+
+.btn-primary {
+  background: var(--forest);
+  color: var(--cream);
+  font-family: 'Inter', sans-serif;
+  font-weight: 500;
+  padding: 0.75rem 2rem;
+  border-radius: 100px;
+  transition: all 0.2s ease;
+  border: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.btn-primary:hover {
+  background: var(--forest-light);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 20px rgba(44, 74, 30, 0.25);
+}
+.btn-gold {
+  background: var(--gold);
+  color: #fff;
+  font-family: 'Inter', sans-serif;
+  font-weight: 500;
+  padding: 0.75rem 2rem;
+  border-radius: 100px;
+  transition: all 0.2s ease;
+  border: none;
+  cursor: pointer;
+}
+.btn-gold:hover {
+  background: var(--gold-light);
+  transform: translateY(-1px);
+}
+.btn-outline {
+  background: transparent;
+  color: var(--forest);
+  font-family: 'Inter', sans-serif;
+  font-weight: 500;
+  padding: 0.75rem 2rem;
+  border-radius: 100px;
+  border: 1.5px solid var(--forest);
+  transition: all 0.2s ease;
+  cursor: pointer;
+}
+.btn-outline:hover {
+  background: var(--forest);
+  color: var(--cream);
+}
+
+.portal-sidebar {
+  background: var(--forest);
+  min-height: 100vh;
+  width: 240px;
+  flex-shrink: 0;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1.25rem;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  color: rgba(247, 242, 232, 0.65);
+  font-size: 0.875rem;
+  font-weight: 500;
+  margin: 0.15rem 0.75rem;
+}
+.nav-item:hover {
+  background: rgba(247, 242, 232, 0.1);
+  color: var(--cream);
+}
+.nav-item.active {
+  background: rgba(184, 150, 62, 0.25);
+  color: var(--gold-light);
+  border-left: 3px solid var(--gold);
+}
+
+.record-card {
+  background: #fff;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 1.25rem 1.5rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.record-card:hover {
+  border-color: var(--sage);
+  box-shadow: 0 4px 20px rgba(44, 74, 30, 0.08);
+}
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.45);
+  backdrop-filter: blur(4px);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+.modal-content {
+  background: var(--cream);
+  border-radius: 20px;
+  max-width: 680px;
+  width: 100%;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: 0 25px 60px rgba(0,0,0,0.25);
+}
+
+.stat-card {
+  background: #fff;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  padding: 1.25rem;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.75rem;
+  border-radius: 100px;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+.badge-green { background: #E8F5E3; color: #2C4A1E; }
+.badge-gold { background: #FFF3D6; color: #8B6914; }
+.badge-bark { background: #F5EDE8; color: #6B4226; }
+.badge-sage { background: #EFF6ED; color: #3D6B2B; }
+
+/* ── Print isolation: hides the React app during print, shows only the print document ── */
+#ayurcase-print-root { display: none; }
+@media print {
+  #root { display: none !important; }
+  #ayurcase-print-root { display: block !important; }
+}
