@@ -1,11 +1,33 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { auth } from "../../firebase";
 import PortalLayout from "../../components/shared/PortalLayout";
 import Icon from "../../components/shared/Icon";
 import { useT } from "../../i18n";
 import { RECORDS, PRESCRIPTIONS, APPOINTMENTS, DOCUMENTS } from "../../data/sampleData";
+import { getPatientMedicalRecords } from "../../services/medicalRecords";
+
 
 type Section = "dashboard" | "appointments" | "records" | "prescriptions" | "documents" | "profile" | "settings";
-
+interface PatientRecordView {
+  id: string;
+  problem: string;
+  summary: string;
+  date: string;
+  doctor: string;
+  status: "ongoing" | "resolved";
+  started: string;
+  location: string;
+  dosha: string;
+  prakriti: string;
+  vikriti: string;
+  agni: string;
+  development: string;
+  symptoms: string[];
+  diagnosis: string;
+  treatment: string;
+  diet: string;
+  followup: string;
+}
 interface Props { onLogout: () => void }
 
 /* ── Print helper — injects content into current page, prints, then auto-cleans up.
@@ -39,7 +61,7 @@ function printHtml(title: string, body: string) {
   window.print();
 }
 
-function printRecord(rec: typeof RECORDS[0]) {
+function printRecord(rec: PatientRecordView) {
   const fields = [
     ["When it started", rec.started], ["Location / Area", rec.location],
     ["Dosha Assessment", rec.dosha], ["Prakriti", rec.prakriti],
@@ -180,85 +202,462 @@ function Dashboard({ onGo }: { onGo: (s: Section) => void }) {
 /* ─── My Records ─── */
 function MyRecords() {
   const { t } = useT();
-  const [selected, setSelected] = useState<typeof RECORDS[0] | null>(null);
+
+  const [records, setRecords] = useState<PatientRecordView[]>([]);
+  const [selected, setSelected] = useState<PatientRecordView | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    async function loadRecords() {
+      try {
+        console.log("Firebase Auth User:", auth.currentUser);
+        console.log("Firebase Auth UID:", auth.currentUser?.uid);
+        const firebaseRecords = await getPatientMedicalRecords("XwwD9BDO3VgTw7QmFYpa1ko28b72");
+        console.log("FIREBASE RECORDS:", firebaseRecords);
+        const formattedRecords: PatientRecordView[] = firebaseRecords.map(record => ({
+          id: record.recordId,
+          problem: record.title,
+          summary: record.chiefComplaint,
+          date: record.visitDate,
+          doctor: record.doctorName || "Doctor",
+          status: "ongoing",
+          started: "Not specified",
+          location: "Not specified",
+          dosha: "Not assessed",
+          prakriti: "Not assessed",
+          vikriti: "Not assessed",
+          agni: "Not assessed",
+          development: record.medicalHistory || "Not specified",
+          symptoms: record.symptoms || [],
+          diagnosis: record.diagnosis || "Not specified",
+          treatment: record.notes || "Not specified",
+          diet: "Not specified",
+          followup: "Not specified",
+        }));
+
+        setRecords(formattedRecords);
+      } catch (error) {
+        console.error("Failed to load medical records:", error);
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    loadRecords();
+  }, []);
+
   return (
     <div style={{ padding: "2.5rem" }}>
       <SectionHeader title={t("pt.rec.title")} sub={t("pt.rec.sub")} />
+
       <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-        {RECORDS.map(rec => (
-          <div key={rec.id} className="record-card" onClick={() => setSelected(rec)}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "1rem" }}>
-              <div style={{ flex: 1 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.4rem" }}>
-                  <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1rem", fontWeight: 600, color: "var(--text-primary)" }}>{rec.problem}</h3>
-                  <Badge label={rec.status === "ongoing" ? t("common.active") : t("common.resolved")} color={rec.status === "ongoing" ? "gold" : "green"} />
-                </div>
-                <p style={{ color: "var(--text-secondary)", fontSize: "0.85rem", lineHeight: 1.5, marginBottom: "0.6rem" }}>{rec.summary}</p>
-                <div style={{ display: "flex", gap: "1.25rem", flexWrap: "wrap" }}>
-                  {[{ icon: "file", text: rec.id }, { icon: "calendar", text: rec.date }, { icon: "user", text: rec.doctor }].map(m => (
-                    <span key={m.icon} style={{ display: "flex", alignItems: "center", gap: "0.3rem", color: "var(--text-muted)", fontSize: "0.78rem" }}>
-                      <Icon name={m.icon} size={12} color="var(--text-muted)" />{m.text}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              <Icon name="arrow-right" size={20} color="var(--sage)" />
-            </div>
+        {loading ? (
+          <div
+            style={{
+              padding: "2rem",
+              textAlign: "center",
+              color: "var(--text-muted)",
+            }}
+          >
+            Loading medical records...
           </div>
-        ))}
+        ) : records.length === 0 ? (
+          <div
+            style={{
+              padding: "2rem",
+              textAlign: "center",
+              color: "var(--text-muted)",
+            }}
+          >
+            No medical records found.
+          </div>
+        ) : (
+          records.map(rec => (
+            <div
+              key={rec.id}
+              className="record-card"
+              onClick={() => setSelected(rec)}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "flex-start",
+                  gap: "1rem",
+                }}
+              >
+                <div style={{ flex: 1 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "0.75rem",
+                      marginBottom: "0.4rem",
+                    }}
+                  >
+                    <h3
+                      style={{
+                        fontFamily: "'Lora', serif",
+                        fontSize: "1rem",
+                        fontWeight: 600,
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      {rec.problem}
+                    </h3>
+
+                    <Badge
+                      label={
+                        rec.status === "ongoing"
+                          ? t("common.active")
+                          : t("common.resolved")
+                      }
+                      color={rec.status === "ongoing" ? "gold" : "green"}
+                    />
+                  </div>
+
+                  <p
+                    style={{
+                      color: "var(--text-secondary)",
+                      fontSize: "0.85rem",
+                      lineHeight: 1.5,
+                      marginBottom: "0.6rem",
+                    }}
+                  >
+                    {rec.summary}
+                  </p>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      gap: "1.25rem",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    {[
+                      { icon: "file", text: rec.id },
+                      { icon: "calendar", text: rec.date },
+                      { icon: "user", text: rec.doctor },
+                    ].map(m => (
+                      <span
+                        key={m.icon}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "0.3rem",
+                          color: "var(--text-muted)",
+                          fontSize: "0.78rem",
+                        }}
+                      >
+                        <Icon
+                          name={m.icon}
+                          size={12}
+                          color="var(--text-muted)"
+                        />
+                        {m.text}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <Icon name="arrow-right" size={20} color="var(--sage)" />
+              </div>
+            </div>
+          ))
+        )}
       </div>
 
       {selected && (
-        <div className="modal-overlay" onClick={() => setSelected(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: 700 }}>
-            <div style={{ padding: "1.5rem 1.75rem", borderBottom: "1px solid var(--border-color)", display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+        <div
+          className="modal-overlay"
+          onClick={() => setSelected(null)}
+        >
+          <div
+            className="modal-content"
+            onClick={e => e.stopPropagation()}
+            style={{ maxWidth: 700 }}
+          >
+            <div
+              style={{
+                padding: "1.5rem 1.75rem",
+                borderBottom: "1px solid var(--border-color)",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "flex-start",
+              }}
+            >
               <div>
-                <Badge label={selected.status === "ongoing" ? t("common.active") : t("common.resolved")} color={selected.status === "ongoing" ? "gold" : "green"} />
-                <h2 style={{ fontFamily: "'Lora', serif", fontSize: "1.3rem", fontWeight: 600, color: "var(--text-primary)", marginTop: "0.35rem" }}>{selected.problem}</h2>
-                <p style={{ color: "var(--text-muted)", fontSize: "0.78rem", marginTop: "0.2rem" }}>{selected.id} · {selected.date} · {selected.doctor}</p>
+                <Badge
+                  label={
+                    selected.status === "ongoing"
+                      ? t("common.active")
+                      : t("common.resolved")
+                  }
+                  color={selected.status === "ongoing" ? "gold" : "green"}
+                />
+
+                <h2
+                  style={{
+                    fontFamily: "'Lora', serif",
+                    fontSize: "1.3rem",
+                    fontWeight: 600,
+                    color: "var(--text-primary)",
+                    marginTop: "0.35rem",
+                  }}
+                >
+                  {selected.problem}
+                </h2>
+
+                <p
+                  style={{
+                    color: "var(--text-muted)",
+                    fontSize: "0.78rem",
+                    marginTop: "0.2rem",
+                  }}
+                >
+                  {selected.id} · {selected.date} · {selected.doctor}
+                </p>
               </div>
+
               <div style={{ display: "flex", gap: "0.5rem" }}>
-                <button onClick={() => printRecord(selected)} style={{ background: "var(--cream)", border: "1px solid var(--border-color)", borderRadius: "8px", padding: "0.4rem 0.75rem", fontSize: "0.75rem", cursor: "pointer", display: "flex", alignItems: "center", gap: "0.35rem", color: "var(--text-secondary)", fontWeight: 500 }}>
-                  <Icon name="printer" size={14} color="var(--text-secondary)" /> {t("common.print")}
+                <button
+                  onClick={() => printRecord(selected)}
+                  style={{
+                    background: "var(--cream)",
+                    border: "1px solid var(--border-color)",
+                    borderRadius: "8px",
+                    padding: "0.4rem 0.75rem",
+                    fontSize: "0.75rem",
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "0.35rem",
+                    color: "var(--text-secondary)",
+                    fontWeight: 500,
+                  }}
+                >
+                  <Icon
+                    name="printer"
+                    size={14}
+                    color="var(--text-secondary)"
+                  />
+                  {t("common.print")}
                 </button>
-                <button onClick={() => setSelected(null)} style={{ background: "var(--cream)", border: "1px solid var(--border-color)", borderRadius: "50%", width: 36, height: 36, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
-                  <Icon name="close" size={17} color="var(--text-secondary)" />
+
+                <button
+                  onClick={() => setSelected(null)}
+                  style={{
+                    background: "var(--cream)",
+                    border: "1px solid var(--border-color)",
+                    borderRadius: "50%",
+                    width: 36,
+                    height: 36,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  <Icon
+                    name="close"
+                    size={17}
+                    color="var(--text-secondary)"
+                  />
                 </button>
               </div>
             </div>
-            <div style={{ padding: "1.5rem 1.75rem", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1.25rem" }}>
-              {[[t("pt.rec.whenStarted"), selected.started], [t("pt.rec.location"), selected.location], [t("pt.rec.doshaAssessment"), selected.dosha], [t("pt.rec.prakriti"), selected.prakriti], [t("pt.rec.vikriti"), selected.vikriti], [t("pt.rec.agni"), selected.agni]].map(([k, v]) => (
+
+            <div
+              style={{
+                padding: "1.5rem 1.75rem",
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: "1.25rem",
+              }}
+            >
+              {[
+                [t("pt.rec.whenStarted"), selected.started],
+                [t("pt.rec.location"), selected.location],
+                [t("pt.rec.doshaAssessment"), selected.dosha],
+                [t("pt.rec.prakriti"), selected.prakriti],
+                [t("pt.rec.vikriti"), selected.vikriti],
+                [t("pt.rec.agni"), selected.agni],
+              ].map(([k, v]) => (
                 <div key={k}>
-                  <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.25rem" }}>{k}</div>
-                  <div style={{ color: "var(--text-primary)", fontSize: "0.875rem" }}>{v}</div>
+                  <div
+                    style={{
+                      fontSize: "0.68rem",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.08em",
+                      color: "var(--gold)",
+                      fontWeight: 600,
+                      marginBottom: "0.25rem",
+                    }}
+                  >
+                    {k}
+                  </div>
+                  <div
+                    style={{
+                      color: "var(--text-primary)",
+                      fontSize: "0.875rem",
+                    }}
+                  >
+                    {v}
+                  </div>
                 </div>
               ))}
+
               <div style={{ gridColumn: "span 2" }}>
-                <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.25rem" }}>{t("pt.rec.development")}</div>
-                <div style={{ color: "var(--text-primary)", fontSize: "0.875rem", lineHeight: 1.6 }}>{selected.development}</div>
-              </div>
-              <div style={{ gridColumn: "span 2" }}>
-                <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.4rem" }}>{t("pt.rec.symptoms")}</div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
-                  {selected.symptoms.map(s => <Badge key={s} label={s} color="bark" />)}
+                <div
+                  style={{
+                    fontSize: "0.68rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--gold)",
+                    fontWeight: 600,
+                    marginBottom: "0.25rem",
+                  }}
+                >
+                  {t("pt.rec.development")}
+                </div>
+
+                <div
+                  style={{
+                    color: "var(--text-primary)",
+                    fontSize: "0.875rem",
+                    lineHeight: 1.6,
+                  }}
+                >
+                  {selected.development}
                 </div>
               </div>
+
               <div style={{ gridColumn: "span 2" }}>
-                <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.25rem" }}>{t("pt.rec.diagnosis")}</div>
-                <div style={{ color: "var(--text-primary)", fontSize: "0.875rem" }}>{selected.diagnosis}</div>
+                <div
+                  style={{
+                    fontSize: "0.68rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--gold)",
+                    fontWeight: 600,
+                    marginBottom: "0.4rem",
+                  }}
+                >
+                  {t("pt.rec.symptoms")}
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: "0.4rem",
+                  }}
+                >
+                  {selected.symptoms.map(s => (
+                    <Badge key={s} label={s} color="bark" />
+                  ))}
+                </div>
               </div>
+
               <div style={{ gridColumn: "span 2" }}>
-                <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.25rem" }}>{t("pt.rec.treatment")}</div>
-                <div style={{ color: "var(--text-primary)", fontSize: "0.875rem", lineHeight: 1.6 }}>{selected.treatment}</div>
+                <div
+                  style={{
+                    fontSize: "0.68rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--gold)",
+                    fontWeight: 600,
+                    marginBottom: "0.25rem",
+                  }}
+                >
+                  {t("pt.rec.diagnosis")}
+                </div>
+
+                <div
+                  style={{
+                    color: "var(--text-primary)",
+                    fontSize: "0.875rem",
+                  }}
+                >
+                  {selected.diagnosis}
+                </div>
               </div>
+
               <div style={{ gridColumn: "span 2" }}>
-                <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.25rem" }}>{t("pt.rec.dietLifestyle")}</div>
-                <div style={{ color: "var(--text-primary)", fontSize: "0.875rem", lineHeight: 1.6 }}>{selected.diet}</div>
+                <div
+                  style={{
+                    fontSize: "0.68rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--gold)",
+                    fontWeight: 600,
+                    marginBottom: "0.25rem",
+                  }}
+                >
+                  {t("pt.rec.treatment")}
+                </div>
+
+                <div
+                  style={{
+                    color: "var(--text-primary)",
+                    fontSize: "0.875rem",
+                    lineHeight: 1.6,
+                  }}
+                >
+                  {selected.treatment}
+                </div>
+              </div>
+
+              <div style={{ gridColumn: "span 2" }}>
+                <div
+                  style={{
+                    fontSize: "0.68rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--gold)",
+                    fontWeight: 600,
+                    marginBottom: "0.25rem",
+                  }}
+                >
+                  {t("pt.rec.dietLifestyle")}
+                </div>
+
+                <div
+                  style={{
+                    color: "var(--text-primary)",
+                    fontSize: "0.875rem",
+                    lineHeight: 1.6,
+                  }}
+                >
+                  {selected.diet}
+                </div>
               </div>
             </div>
-            <div style={{ margin: "0 1.75rem 1.5rem", background: "var(--parchment)", borderRadius: "10px", padding: "0.875rem 1.25rem", display: "flex", alignItems: "center", gap: "0.6rem" }}>
+
+            <div
+              style={{
+                margin: "0 1.75rem 1.5rem",
+                background: "var(--parchment)",
+                borderRadius: "10px",
+                padding: "0.875rem 1.25rem",
+                display: "flex",
+                alignItems: "center",
+                gap: "0.6rem",
+              }}
+            >
               <Icon name="calendar" size={15} color="var(--forest)" />
-              <span style={{ fontSize: "0.85rem", color: "var(--text-secondary)" }}>{t("pt.rec.followUp")}: <strong style={{ color: "var(--forest)" }}>{selected.followup}</strong></span>
+
+              <span
+                style={{
+                  fontSize: "0.85rem",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                {t("pt.rec.followUp")}:{" "}
+                <strong style={{ color: "var(--forest)" }}>
+                  {selected.followup}
+                </strong>
+              </span>
             </div>
           </div>
         </div>
@@ -266,6 +665,7 @@ function MyRecords() {
     </div>
   );
 }
+
 
 /* ─── Appointments ─── */
 function PatientAppointments() {

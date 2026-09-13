@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { signInWithEmailAndPassword } from "firebase/auth";
 import Icon from "../components/shared/Icon";
 import { useT } from "../i18n";
+import { auth } from "../firebase";
 
 type LoginMode = "password" | "otp" | "abha";
 type Role = "patient" | "doctor" | "admin";
@@ -30,18 +32,28 @@ export default function Login({ onLogin, onRegister, onBack }: Props) {
     admin: { email: "admin@aiia.gov.in", password: "demo123" },
   };
 
-  const handleLogin = () => {
-    setError("");
-    if (mode === "password") {
-      const cred = DEMO_CREDS[role];
-      if ((email === cred.email || email === "") && (password === cred.password || password === "")) {
-        onLogin(role);
-      } else {
-        setError(t('auth.invalidCreds'));
-      }
-    } else {
-      onLogin(role);
+  const handleLogin = async () => {
+  setError("");
+
+  if (mode === "password") {
+    if (!email || !password) {
+      setError("Please enter your email and password.");
+      return;
     }
+
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+
+      // Firebase authentication successful
+      onLogin(role);
+    } catch (error) {
+      console.error("Firebase login failed:", error);
+      setError("Invalid email or password.");
+    }
+  } else {
+    // OTP / ABHA are still demo flows for now
+    onLogin(role);
+  }
   };
 
   const inputStyle: React.CSSProperties = {
