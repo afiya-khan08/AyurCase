@@ -12,7 +12,7 @@ import {
   Timestamp,
 } from "firebase/firestore";
 
-import { db } from "../firebase";
+import { db } from "../firebase.ts";
 
 export interface Appointment {
   id?: string;
@@ -103,6 +103,8 @@ export async function getAppointment(
   } as Appointment;
 }
 
+
+
 /**
  * UPDATE appointment
  */
@@ -135,4 +137,12 @@ export async function deleteAppointment(
   );
 
   await deleteDoc(appointmentRef);
+}
+
+export async function cancelAppointment(
+  appointmentId: string
+): Promise<void> {
+  await updateAppointment(appointmentId, {
+    status: "cancelled",
+  });
 }
