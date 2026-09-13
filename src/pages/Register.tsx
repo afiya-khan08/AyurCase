@@ -273,7 +273,9 @@ export default function Register({
         gender: formData.gender,
         address: formData.address.trim(),
 
+        // Keep both fields for compatibility with the Login and Admin Portal.
         status: isDoctor ? "pending" : "active",
+        verificationStatus: isDoctor ? "pending" : "approved",
 
         ...(isDoctor && {
           specialization: formData.specialization.trim(),

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   GoogleAuthProvider,
@@ -22,17 +22,27 @@ type LoginMode = "password" | "otp" | "abha";
 type Role = "patient" | "doctor" | "admin";
 
 interface Props {
+  selectedRole?: Role | null;
   onLogin: (role: Role) => void;
   onRegister: (role: "patient" | "doctor") => void;
   onBack: () => void;
 }
 
 export default function Login({
+  selectedRole,
   onLogin,
   onRegister,
   onBack,
 }: Props) {
-  const [role, setRole] = useState<Role>("patient");
+  const [role, setRole] = useState<Role>(selectedRole ?? "patient");
+
+  useEffect(() => {
+    if (selectedRole) {
+      setRole(selectedRole);
+      setError("");
+      setSuccessMessage("");
+    }
+  }, [selectedRole]);
   const [mode, setMode] = useState<LoginMode>("password");
 
   const [email, setEmail] = useState("");
@@ -105,7 +115,12 @@ export default function Login({
 
       const userData = userDoc.data();
       const registeredRole = userData.role as Role;
-      const accountStatus = userData.status;
+
+      // Doctor approval is stored in verificationStatus by the Admin Portal.
+      // Keep status as a legacy fallback for older user documents.
+      const accountStatus = String(
+        userData.verificationStatus ?? userData.status ?? "pending"
+      ).toLowerCase();
 
       if (
         registeredRole !== "patient" &&
@@ -129,16 +144,27 @@ export default function Login({
         return;
       }
 
-      if (
-        registeredRole === "doctor" &&
-        accountStatus !== "approved"
-      ) {
-        setError(
-          "Your doctor account is awaiting administrator verification. You cannot access the doctor portal yet.",
-        );
+      if (registeredRole === "doctor") {
+        if (accountStatus === "rejected") {
+          setError(
+            "Your doctor registration was rejected by the administrator. Please contact the administrator for more information.",
+          );
 
-        await signOut(auth);
-        return;
+          await signOut(auth);
+          return;
+        }
+
+        if (
+          accountStatus !== "approved" &&
+          accountStatus !== "verified"
+        ) {
+          setError(
+            "Your doctor account is awaiting administrator verification. You cannot access the doctor portal yet.",
+          );
+
+          await signOut(auth);
+          return;
+        }
       }
 
       onLogin(registeredRole);
@@ -355,7 +381,14 @@ export default function Login({
         const doctorData = userDoc.data();
 
         const registeredRole = doctorData.role as Role;
-        const accountStatus = doctorData.status;
+
+        // Admin approval is stored in verificationStatus.
+        // status is kept only as a fallback for older doctor profiles.
+        const accountStatus = String(
+          doctorData.verificationStatus ??
+            doctorData.status ??
+            "pending"
+        ).toLowerCase();
 
         /*
          * Check role
@@ -372,7 +405,21 @@ export default function Login({
         /*
          * Check administrator approval
          */
-        if (accountStatus !== "approved") {
+        if (
+          accountStatus === "rejected"
+        ) {
+          setError(
+            "Your doctor registration was rejected by the administrator. Please contact the administrator for more information.",
+          );
+
+          await signOut(auth);
+          return;
+        }
+
+        if (
+          accountStatus !== "approved" &&
+          accountStatus !== "verified"
+        ) {
           setError(
             "Your doctor account is awaiting administrator verification. You cannot access the doctor portal yet.",
           );
@@ -382,33 +429,15 @@ export default function Login({
         }
 
         /*
-         * Update doctor profile
+         * Update only non-approval login metadata.
+         *
+         * IMPORTANT:
+         * Do not write status/verificationStatus here.
+         * Administrator approval must remain controlled by the Admin Portal.
          */
         await setDoc(
           userDocRef,
           {
-            fullName:
-              doctorData.fullName ||
-              user.displayName ||
-              "Doctor",
-
-            email:
-              doctorData.email ||
-              user.email ||
-              "",
-
-            photoURL:
-              user.photoURL ||
-              doctorData.photoURL ||
-              "",
-
-            role: "doctor",
-
-            status: "approved",
-
-            authProvider:
-              doctorData.authProvider || "google",
-
             lastLoginAt: serverTimestamp(),
           },
           {
@@ -462,6 +491,12 @@ export default function Login({
       ) {
         setError(
           "An account already exists with this email using another sign-in method. Please use email and password.",
+        );
+      } else if (
+        firebaseError?.code === "permission-denied"
+      ) {
+        setError(
+          "You signed in successfully, but Firebase denied access to your user profile. Please check the Firestore security rules.",
         );
       } else {
         setError(
@@ -601,50 +636,69 @@ export default function Login({
             Login as
           </label>
 
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(3, 1fr)",
-              gap: "0.5rem",
-              marginBottom: "1.25rem",
-            }}
-          >
-            {(["patient", "doctor", "admin"] as Role[]).map(
-              (item) => (
-                <button
-                  type="button"
-                  key={item}
-                  onClick={() => {
-                    setRole(item);
-                    setError("");
-                    setSuccessMessage("");
-                  }}
-                  style={{
-                    padding: "0.65rem 0.4rem",
-                    borderRadius: "8px",
-                    border:
-                      role === item
-                        ? "1.5px solid var(--forest)"
-                        : "1.5px solid var(--border-color)",
-                    background:
-                      role === item
-                        ? "var(--parchment)"
-                        : "#fff",
-                    color:
-                      role === item
-                        ? "var(--forest)"
-                        : "var(--text-secondary)",
-                    fontSize: "0.78rem",
-                    fontWeight: role === item ? 700 : 500,
-                    cursor: "pointer",
-                    textTransform: "capitalize",
-                  }}
-                >
-                  {item}
-                </button>
-              ),
-            )}
-          </div>
+          {selectedRole ? (
+            <div
+              style={{
+                padding: "0.65rem 0.8rem",
+                borderRadius: "8px",
+                border: "1.5px solid var(--forest)",
+                background: "var(--parchment)",
+                color: "var(--forest)",
+                fontSize: "0.78rem",
+                fontWeight: 700,
+                marginBottom: "1.25rem",
+                textTransform: "capitalize",
+                textAlign: "center",
+              }}
+            >
+              Logging in as {selectedRole}
+            </div>
+          ) : (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(3, 1fr)",
+                gap: "0.5rem",
+                marginBottom: "1.25rem",
+              }}
+            >
+              {(["patient", "doctor", "admin"] as Role[]).map(
+                (item) => (
+                  <button
+                    type="button"
+                    key={item}
+                    onClick={() => {
+                      setRole(item);
+                      setError("");
+                      setSuccessMessage("");
+                    }}
+                    style={{
+                      padding: "0.65rem 0.4rem",
+                      borderRadius: "8px",
+                      border:
+                        role === item
+                          ? "1.5px solid var(--forest)"
+                          : "1.5px solid var(--border-color)",
+                      background:
+                        role === item
+                          ? "var(--parchment)"
+                          : "#fff",
+                      color:
+                        role === item
+                          ? "var(--forest)"
+                          : "var(--text-secondary)",
+                      fontSize: "0.78rem",
+                      fontWeight: role === item ? 700 : 500,
+                      cursor: "pointer",
+                      textTransform: "capitalize",
+                    }}
+                  >
+                    {item}
+                  </button>
+                ),
+              )}
+            </div>
+          )}
 
           {/* Login mode tabs */}
           <div

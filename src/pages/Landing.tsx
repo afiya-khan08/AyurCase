@@ -279,7 +279,7 @@ function HeroBotanical() {
 }
 
 interface Props {
-  onLogin: () => void;
+  onLogin: (role?: "patient" | "doctor" | "admin" | null) => void;
   onRegister: (role?: "patient" | "doctor") => void;
 }
 
@@ -357,7 +357,7 @@ export default function Landing({ onLogin }: Props) {
               padding: "0.45rem 1.1rem",
               fontSize: "0.82rem",
             }}
-            onClick={onLogin}
+            onClick={() => onLogin(null)}
           >
             {t("landing.signIn")}
           </button>
@@ -369,7 +369,7 @@ export default function Landing({ onLogin }: Props) {
               padding: "0.45rem 1.1rem",
               fontSize: "0.82rem",
             }}
-            onClick={onLogin}
+            onClick={() => onLogin(null)}
           >
             {t("landing.getStarted")}
           </button>
@@ -514,7 +514,7 @@ export default function Landing({ onLogin }: Props) {
                 fontSize: "0.95rem",
                 padding: "0.85rem 2.1rem",
               }}
-              onClick={onLogin}
+              onClick={() => onLogin("patient")}
             >
               {t("landing.patientPortalBtn")}
             </button>
@@ -528,7 +528,7 @@ export default function Landing({ onLogin }: Props) {
                 color: "var(--cream)",
                 borderColor: "rgba(247,242,232,0.35)",
               }}
-              onClick={onLogin}
+              onClick={() => onLogin("doctor")}
             >
               {t("landing.doctorPortalBtn")}
             </button>
@@ -795,18 +795,21 @@ export default function Landing({ onLogin }: Props) {
                 label: t("landing.portal.patient"),
                 desc: t("landing.portal.patientDesc"),
                 icon: "user",
+                role: "patient" as const,
                 action: t("landing.portal.patientBtn"),
               },
               {
                 label: t("landing.portal.doctor"),
                 desc: t("landing.portal.doctorDesc"),
                 icon: "stethoscope",
+                role: "doctor" as const,
                 action: t("landing.portal.doctorBtn"),
               },
               {
                 label: t("landing.portal.admin"),
                 desc: t("landing.portal.adminDesc"),
                 icon: "shield",
+                role: "admin" as const,
                 action: t("landing.portal.adminBtn"),
               },
             ].map((portal) => (
@@ -865,7 +868,7 @@ export default function Landing({ onLogin }: Props) {
                   type="button"
                   className="btn-primary"
                   style={{ fontSize: "0.875rem" }}
-                  onClick={onLogin}
+                  onClick={() => onLogin(portal.role)}
                 >
                   {portal.action}
                 </button>
@@ -943,7 +946,7 @@ export default function Landing({ onLogin }: Props) {
               <button
                 key={link.key}
                 type="button"
-                onClick={onLogin}
+                onClick={() => onLogin(link.key as "patient" | "doctor")}
                 style={{
                   background: "none",
                   border: "none",

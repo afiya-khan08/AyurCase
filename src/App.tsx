@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 
@@ -29,87 +29,184 @@ export default function App() {
     "patient" | "doctor"
   >("patient");
 
+  // Stores the portal selected before opening the login page.
+  // null means the user can choose Patient, Doctor, or Admin in Login.
+  const [loginRole, setLoginRole] = useState<Role | null>(null);
+
   const [isLoading, setIsLoading] = useState(true);
   const [authError, setAuthError] = useState("");
 
   /*
-   * Check whether a user is already logged in.
-   * Firebase automatically remembers the authenticated user
-   * between page refreshes, depending on its persistence settings.
+   * The Login component handles an explicit login.
+   * This ref prevents onAuthStateChanged from racing with that
+   * login and redirecting the user back to the landing page.
+   */
+  const initialAuthCheckDone = useRef(false);
+
+  /*
+   * =========================================================
+   * CHECK CURRENT FIREBASE AUTHENTICATION STATE
+   * =========================================================
+   *
+   * This runs whenever Firebase detects a login/logout
+   * or when the page is refreshed with an existing session.
    */
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (!user) {
-        setIsLoading(false);
-        setScreen("landing");
-        return;
-      }
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      async (user) => {
+        /*
+         * Only the first Firebase auth event is used to restore
+         * an existing session after a page refresh.
+         */
+        if (!initialAuthCheckDone.current) {
+          initialAuthCheckDone.current = true;
 
-      try {
-        const userDocument = await getDoc(
-          doc(db, "users", user.uid),
-        );
+          if (!user) {
+            setAuthError("");
+            setIsLoading(false);
+            setScreen("landing");
+            return;
+          }
 
-        if (!userDocument.exists()) {
-          setAuthError(
-            "Your account exists, but your user profile was not found.",
-          );
-          setScreen("landing");
-          setIsLoading(false);
+          try {
+            const userDocument = await getDoc(
+              doc(db, "users", user.uid),
+            );
+
+            if (!userDocument.exists()) {
+              setAuthError(
+                "Your account exists, but your user profile was not found.",
+              );
+              await signOut(auth);
+              setScreen("landing");
+              return;
+            }
+
+            const userData = userDocument.data();
+            const role = userData.role as Role;
+
+            if (role === "patient") {
+              setAuthError("");
+              setScreen("patient");
+              return;
+            }
+
+            if (role === "doctor") {
+              const verificationStatus = String(
+                userData.verificationStatus ??
+                  userData.status ??
+                  "pending",
+              ).toLowerCase();
+
+              if (verificationStatus === "pending") {
+                setAuthError(
+                  "Your doctor account is awaiting verification by an administrator.",
+                );
+                await signOut(auth);
+                setScreen("landing");
+                return;
+              }
+
+              if (verificationStatus === "rejected") {
+                setAuthError(
+                  "Your doctor registration was rejected. Please contact the administrator.",
+                );
+                await signOut(auth);
+                setScreen("landing");
+                return;
+              }
+
+              if (
+                verificationStatus === "approved" ||
+                verificationStatus === "verified"
+              ) {
+                setAuthError("");
+                setScreen("doctor");
+                return;
+              }
+
+              setAuthError(
+                "Your doctor account has an invalid verification status. Please contact the administrator.",
+              );
+              await signOut(auth);
+              setScreen("landing");
+              return;
+            }
+
+            if (role === "admin") {
+              setAuthError("");
+              setScreen("admin");
+              return;
+            }
+
+            setAuthError(
+              "Your account has an invalid user role. Please contact the administrator.",
+            );
+            await signOut(auth);
+            setScreen("landing");
+          } catch (error: any) {
+            console.error(
+              "Error restoring Firebase session:",
+              error,
+            );
+
+            setAuthError(
+              error?.code === "permission-denied"
+                ? "Firebase denied access to your user profile. Check the Firestore rules for the users collection."
+                : "Unable to load your profile. Please check your internet connection.",
+            );
+
+            await signOut(auth);
+            setScreen("landing");
+          } finally {
+            setIsLoading(false);
+          }
+
           return;
         }
 
-        const userData = userDocument.data();
-        const role = userData.role as Role;
-
-        if (role === "patient") {
-          setScreen("patient");
-        } else if (role === "doctor") {
-          if (userData.status === "pending") {
-            setAuthError(
-              "Your doctor account is awaiting verification by an administrator.",
-            );
-            setScreen("landing");
-          } else if (userData.status === "rejected") {
-            setAuthError(
-              "Your doctor registration was rejected. Please contact the administrator.",
-            );
-            setScreen("landing");
-          } else {
-            setScreen("doctor");
-          }
-        } else if (role === "admin") {
-          setScreen("admin");
-        } else {
-          setAuthError("Your account has an invalid user role.");
+        /*
+         * After the initial auth check, Login.tsx and
+         * handleLoginSuccess() control successful logins.
+         *
+         * We only react here to an actual logout.
+         */
+        if (!user) {
+          setAuthError("");
           setScreen("landing");
         }
-      } catch (error) {
-        console.error("Error loading user profile:", error);
-
-        setAuthError(
-          "Unable to load your profile. Please check your internet connection.",
-        );
-
-        setScreen("landing");
-      } finally {
-        setIsLoading(false);
-      }
-    });
+      },
+    );
 
     return () => unsubscribe();
   }, []);
 
   /*
-   * Open the login page.
+   * =========================================================
+   * OPEN LOGIN
+   * =========================================================
    */
-  const handleOpenLogin = () => {
-    setAuthError("");
-    setScreen("login");
-  };
+  const handleOpenLogin = (role?: Role | null) => {
+  setAuthError("");
+
+  // Accept only valid role strings.
+  // This prevents a browser click event from being stored as a role.
+  const validRole =
+    role === "patient" ||
+    role === "doctor" ||
+    role === "admin"
+      ? role
+      : null;
+
+  setLoginRole(validRole);
+  setScreen("login");
+};
 
   /*
-   * Open the registration page.
+   * =========================================================
+   * OPEN REGISTRATION
+   * =========================================================
    */
   const handleOpenRegister = (
     role: "patient" | "doctor" = "patient",
@@ -120,7 +217,9 @@ export default function App() {
   };
 
   /*
-   * Return to the landing page.
+   * =========================================================
+   * BACK TO LANDING PAGE
+   * =========================================================
    */
   const handleBackToLanding = () => {
     setAuthError("");
@@ -128,38 +227,52 @@ export default function App() {
   };
 
   /*
-   * Called after registration completes.
-   *
-   * Patient accounts can enter the patient portal immediately.
-   * Doctor accounts remain on the landing page because they require
-   * administrator verification first.
+   * =========================================================
+   * REGISTRATION SUCCESS
+   * =========================================================
    */
   const handleRegistrationSuccess = (
     role: "patient" | "doctor",
   ) => {
     setAuthError("");
 
+    /*
+     * Patients can immediately access the portal.
+     */
     if (role === "patient") {
       setScreen("patient");
-    } else {
-      setScreen("landing");
+      return;
     }
+
+    /*
+     * Doctors must wait for administrator approval.
+     */
+    setScreen("landing");
   };
 
   /*
-   * Called after Login.tsx successfully signs in the user.
-   * This function loads the user's Firestore profile and checks
-   * their role and account status.
+   * =========================================================
+   * LOGIN SUCCESS
+   * =========================================================
+   *
+   * Login.tsx authenticates the Firebase account.
+   * This function then loads the Firestore profile and
+   * decides which portal the user should enter.
    */
   const handleLoginSuccess = async () => {
     setAuthError("");
 
+    /*
+     * Login.tsx has already authenticated the user.
+     * Read the profile using the Firebase Auth UID.
+     */
     const user = auth.currentUser;
 
     if (!user) {
       setAuthError(
         "Login succeeded, but no authenticated user was found.",
       );
+      setScreen("landing");
       return;
     }
 
@@ -170,62 +283,127 @@ export default function App() {
 
       if (!userDocument.exists()) {
         setAuthError(
-          "Your user profile could not be found.",
+          "Your Firebase account exists, but your user profile was not found in Firestore.",
         );
+        await signOut(auth);
+        setScreen("landing");
         return;
       }
 
       const userData = userDocument.data();
       const role = userData.role as Role;
 
+      /*
+       * PATIENT
+       *
+       * Patients do not need administrator approval.
+       * A valid patient profile is enough to enter the portal.
+       */
       if (role === "patient") {
+        setAuthError("");
         setScreen("patient");
-      } else if (role === "doctor") {
-        if (userData.status === "pending") {
+        return;
+      }
+
+      /*
+       * DOCTOR
+       */
+      if (role === "doctor") {
+        const verificationStatus = String(
+          userData.verificationStatus ??
+            userData.status ??
+            "pending",
+        ).toLowerCase();
+
+        if (verificationStatus === "pending") {
           setAuthError(
             "Your doctor account is still awaiting administrator verification.",
           );
-
           await signOut(auth);
           setScreen("landing");
-        } else if (userData.status === "rejected") {
+          return;
+        }
+
+        if (verificationStatus === "rejected") {
           setAuthError(
             "Your doctor registration was rejected. Please contact the administrator.",
           );
-
           await signOut(auth);
           setScreen("landing");
-        } else {
-          setScreen("doctor");
+          return;
         }
-      } else if (role === "admin") {
-        setScreen("admin");
-      } else {
-        setAuthError("Invalid account role.");
 
+        if (
+          verificationStatus === "approved" ||
+          verificationStatus === "verified"
+        ) {
+          setAuthError("");
+          setScreen("doctor");
+          return;
+        }
+
+        setAuthError(
+          "Your doctor account has an invalid verification status. Please contact the administrator.",
+        );
         await signOut(auth);
         setScreen("landing");
+        return;
       }
-    } catch (error) {
+
+      /*
+       * ADMIN
+       */
+      if (role === "admin") {
+        setAuthError("");
+        setScreen("admin");
+        return;
+      }
+
+      /*
+       * INVALID ROLE
+       */
+      setAuthError(
+        "Invalid account role. Please contact the administrator.",
+      );
+      await signOut(auth);
+      setScreen("landing");
+    } catch (error: any) {
       console.error("Error after login:", error);
 
-      setAuthError(
-        "Unable to load your account details.",
-      );
+      if (error?.code === "permission-denied") {
+        setAuthError(
+          "Login succeeded, but Firebase denied access to your user profile. Check the Firestore rules for users/{uid}.",
+        );
+      } else {
+        setAuthError(
+          "Unable to load your account details. Please try again.",
+        );
+      }
+
+      await signOut(auth);
+      setScreen("landing");
     }
   };
 
   /*
-   * Log the current user out of Firebase.
+   * =========================================================
+   * LOGOUT
+   * =========================================================
    */
   const handleLogout = async () => {
     try {
       await signOut(auth);
 
+      /*
+       * Clear all authentication-related state.
+       */
       setAuthError("");
       setScreen("landing");
     } catch (error) {
-      console.error("Logout error:", error);
+      console.error(
+        "Logout error:",
+        error,
+      );
 
       setAuthError(
         "Unable to log out. Please try again.",
@@ -234,7 +412,9 @@ export default function App() {
   };
 
   /*
-   * Loading screen while Firebase checks the authentication state.
+   * =========================================================
+   * FIREBASE LOADING SCREEN
+   * =========================================================
    */
   if (isLoading) {
     return (
@@ -256,7 +436,9 @@ export default function App() {
   }
 
   /*
-   * Landing page
+   * =========================================================
+   * LANDING PAGE
+   * =========================================================
    */
   if (screen === "landing") {
     return (
@@ -276,7 +458,8 @@ export default function App() {
               borderRadius: "8px",
               padding: "0.85rem 1rem",
               fontSize: "0.85rem",
-              boxShadow: "0 5px 20px rgba(0,0,0,0.08)",
+              boxShadow:
+                "0 5px 20px rgba(0,0,0,0.08)",
             }}
           >
             {authError}
@@ -292,11 +475,14 @@ export default function App() {
   }
 
   /*
-   * Login page
+   * =========================================================
+   * LOGIN PAGE
+   * =========================================================
    */
   if (screen === "login") {
     return (
       <Login
+        selectedRole={loginRole}
         onBack={handleBackToLanding}
         onLogin={handleLoginSuccess}
         onRegister={handleOpenRegister}
@@ -305,7 +491,9 @@ export default function App() {
   }
 
   /*
-   * Registration page
+   * =========================================================
+   * REGISTRATION PAGE
+   * =========================================================
    */
   if (screen === "register") {
     return (
@@ -318,33 +506,42 @@ export default function App() {
   }
 
   /*
-   * Patient portal
-   *
-   * user prop removed because PatientPortal.tsx does not
-   * currently define a user prop.
+   * =========================================================
+   * PATIENT PORTAL
+   * =========================================================
    */
   if (screen === "patient") {
-    return <PatientPortal onLogout={handleLogout} />;
+    return (
+      <PatientPortal
+        onLogout={handleLogout}
+      />
+    );
   }
 
   /*
-   * Doctor portal
-   *
-   * user prop removed because DoctorPortal.tsx does not
-   * currently define a user prop.
+   * =========================================================
+   * DOCTOR PORTAL
+   * =========================================================
    */
   if (screen === "doctor") {
-    return <DoctorPortal onLogout={handleLogout} />;
+    return (
+      <DoctorPortal
+        onLogout={handleLogout}
+      />
+    );
   }
 
   /*
-   * Admin portal
-   *
-   * user prop removed because AdminPortal.tsx does not
-   * currently define a user prop.
+   * =========================================================
+   * ADMIN PORTAL
+   * =========================================================
    */
   if (screen === "admin") {
-    return <AdminPortal onLogout={handleLogout} />;
+    return (
+      <AdminPortal
+        onLogout={handleLogout}
+      />
+    );
   }
 
   return null;
