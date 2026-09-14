@@ -1,4 +1,6 @@
-import { useState } from "react";
+﻿import { useState } from "react";
+import { extractCaseWithAI } from "../../services/aiApi";
+import { createCaseRecord } from "../../services/firestoreService";
 import PortalLayout from "../../components/shared/PortalLayout";
 import Icon from "../../components/shared/Icon";
 import { useT } from "../../i18n";
@@ -7,9 +9,9 @@ import { RECORDS, APPOINTMENTS, DOCTOR_PATIENTS, NOTIFICATIONS, AUDIT_LOGS } fro
 type Section = "dashboard" | "patients" | "new-case" | "appointments" | "voice" | "reports" | "notifications" | "settings";
 interface Props { onLogout: () => void }
 
-/* ── Print helper — injects content into current page, prints, then auto-cleans up.
+/* â”€â”€ Print helper â€” injects content into current page, prints, then auto-cleans up.
    Uses @media print CSS in index.css to hide #root and show #ayurcase-print-root.
-   afterprint fires on both Print and Cancel, so the app always restores correctly. ── */
+   afterprint fires on both Print and Cancel, so the app always restores correctly. â”€â”€ */
 function printHtml(title: string, body: string) {
   document.getElementById("ayurcase-print-root")?.remove();
   const el = document.createElement("div");
@@ -28,7 +30,7 @@ function printHtml(title: string, body: string) {
     #ayurcase-print-root .section{margin-bottom:1.25rem}
     #ayurcase-print-root .print-footer{margin-top:2rem;border-top:1px solid #ddd;padding-top:.85rem;display:flex;justify-content:space-between;font-size:.72rem;color:#999}
     @media print{#ayurcase-print-root{padding:1rem}}
-  </style>${body}<div class="print-footer"><span>AyurCase · AIIA Certified Platform</span><span>Confidential clinical document — not for distribution</span></div>`;
+  </style>${body}<div class="print-footer"><span>AyurCase Â· AIIA Certified Platform</span><span>Confidential clinical document â€” not for distribution</span></div>`;
   document.body.appendChild(el);
   const prevTitle = document.title;
   document.title = title;
@@ -39,69 +41,69 @@ function printHtml(title: string, body: string) {
 
 function printCaseSheet(data: Record<string, string>, complaints: { complaint: string; duration: string }[]) {
   const now = new Date().toLocaleDateString("en-IN", { year: "numeric", month: "long", day: "numeric" });
-  printHtml("Clinical Case Sheet — AyurCase", `
+  printHtml("Clinical Case Sheet â€” AyurCase", `
 <div class="header">
   <div>
     <div class="brand">AyurCase Clinical Case Sheet</div>
     <h1>${data.name || "Patient"}</h1>
-    <p style="font-size:.75rem;color:#666">${data.pid || "—"} · Generated: ${now}</p>
+    <p style="font-size:.75rem;color:#666">${data.pid || "â€”"} Â· Generated: ${now}</p>
   </div>
   <div style="text-align:right">
     <div style="font-weight:600;font-size:.9rem">Dr. Priya Sharma</div>
-    <div style="font-size:.72rem;color:#666">BAMS, MD Ayurveda · AIIA</div>
+    <div style="font-size:.72rem;color:#666">BAMS, MD Ayurveda Â· AIIA</div>
   </div>
 </div>
 <h2>Patient Details</h2>
 <div class="grid section">
-  <div class="field"><label>Full Name</label><p>${data.name||"—"}</p></div>
-  <div class="field"><label>Patient ID</label><p>${data.pid||"—"}</p></div>
-  <div class="field"><label>Age</label><p>${data.age||"—"}</p></div>
-  <div class="field"><label>Blood Group</label><p>${data.blood||"—"}</p></div>
-  <div class="field"><label>Phone</label><p>${data.phone||"—"}</p></div>
-  <div class="field"><label>Email</label><p>${data.email||"—"}</p></div>
-  <div class="field" style="grid-column:span 2"><label>Address</label><p>${data.address||"—"}</p></div>
-  <div class="field"><label>Emergency Contact</label><p>${data.emergency||"—"}</p></div>
-  <div class="field"><label>ABHA ID</label><p>${data.abha||"—"}</p></div>
+  <div class="field"><label>Full Name</label><p>${data.name||"â€”"}</p></div>
+  <div class="field"><label>Patient ID</label><p>${data.pid||"â€”"}</p></div>
+  <div class="field"><label>Age</label><p>${data.age||"â€”"}</p></div>
+  <div class="field"><label>Blood Group</label><p>${data.blood||"â€”"}</p></div>
+  <div class="field"><label>Phone</label><p>${data.phone||"â€”"}</p></div>
+  <div class="field"><label>Email</label><p>${data.email||"â€”"}</p></div>
+  <div class="field" style="grid-column:span 2"><label>Address</label><p>${data.address||"â€”"}</p></div>
+  <div class="field"><label>Emergency Contact</label><p>${data.emergency||"â€”"}</p></div>
+  <div class="field"><label>ABHA ID</label><p>${data.abha||"â€”"}</p></div>
 </div>
 <h2>Chief Complaints</h2>
-<div class="section">${complaints.filter(c=>c.complaint).map(c=>`<p style="margin-bottom:.4rem"><strong>${c.complaint}</strong> — ${c.duration||"Duration not specified"}</p>`).join("")||"<p>Not recorded</p>"}</div>
+<div class="section">${complaints.filter(c=>c.complaint).map(c=>`<p style="margin-bottom:.4rem"><strong>${c.complaint}</strong> â€” ${c.duration||"Duration not specified"}</p>`).join("")||"<p>Not recorded</p>"}</div>
 <h2>Case History</h2>
 <div class="grid section">
-  <div class="field"><label>Ahara (Diet)</label><p>${data.ahara||"—"}</p></div>
-  <div class="field"><label>Vihara (Lifestyle)</label><p>${data.vihara||"—"}</p></div>
-  <div class="field"><label>Family History</label><p>${data.familyHistory||"—"}</p></div>
-  <div class="field"><label>Past Medical History</label><p>${data.pastHistory||"—"}</p></div>
-  <div class="field"><label>Current Medications</label><p>${data.medications||"—"}</p></div>
-  <div class="field"><label>Known Allergies</label><p>${data.allergies||"—"}</p></div>
+  <div class="field"><label>Ahara (Diet)</label><p>${data.ahara||"â€”"}</p></div>
+  <div class="field"><label>Vihara (Lifestyle)</label><p>${data.vihara||"â€”"}</p></div>
+  <div class="field"><label>Family History</label><p>${data.familyHistory||"â€”"}</p></div>
+  <div class="field"><label>Past Medical History</label><p>${data.pastHistory||"â€”"}</p></div>
+  <div class="field"><label>Current Medications</label><p>${data.medications||"â€”"}</p></div>
+  <div class="field"><label>Known Allergies</label><p>${data.allergies||"â€”"}</p></div>
 </div>
 <h2>Ayurvedic Assessment</h2>
 <div class="grid3 section">
-  <div class="field"><label>Prakriti</label><p>${data.prakriti||"—"}</p></div>
-  <div class="field"><label>Vikriti</label><p>${data.vikriti||"—"}</p></div>
-  <div class="field"><label>Agni Pariksha</label><p>${data.agni||"—"}</p></div>
+  <div class="field"><label>Prakriti</label><p>${data.prakriti||"â€”"}</p></div>
+  <div class="field"><label>Vikriti</label><p>${data.vikriti||"â€”"}</p></div>
+  <div class="field"><label>Agni Pariksha</label><p>${data.agni||"â€”"}</p></div>
 </div>
-<div class="field section"><label>Srotas Dushti</label><p>${data.srotas||"—"}</p></div>
-<div class="field section"><label>Samprapti</label><p>${data.samprapti||"—"}</p></div>
+<div class="field section"><label>Srotas Dushti</label><p>${data.srotas||"â€”"}</p></div>
+<div class="field section"><label>Samprapti</label><p>${data.samprapti||"â€”"}</p></div>
 <h2>Clinical Examination</h2>
 <div class="grid3 section">
-  ${[["Blood Pressure","bp"],["Pulse (Nadi)","nadi"],["Temperature","temp"],["Weight","weight"],["Skin Texture","skin"],["Body Frame","bodyFrame"],["Tongue (Jihva)","jihva"],["Eyes (Drik)","drik"],["Bowel Habits","bowel"]].map(([l,k])=>`<div class="field"><label>${l}</label><p>${data[k]||"—"}</p></div>`).join("")}
+  ${[["Blood Pressure","bp"],["Pulse (Nadi)","nadi"],["Temperature","temp"],["Weight","weight"],["Skin Texture","skin"],["Body Frame","bodyFrame"],["Tongue (Jihva)","jihva"],["Eyes (Drik)","drik"],["Bowel Habits","bowel"]].map(([l,k])=>`<div class="field"><label>${l}</label><p>${data[k]||"â€”"}</p></div>`).join("")}
 </div>
 <h2>Investigations</h2>
 <div class="grid section">
-  <div class="field"><label>Labs Ordered</label><p>${data.labs||"—"}</p></div>
-  <div class="field"><label>Findings</label><p>${data.labFindings||"—"}</p></div>
+  <div class="field"><label>Labs Ordered</label><p>${data.labs||"â€”"}</p></div>
+  <div class="field"><label>Findings</label><p>${data.labFindings||"â€”"}</p></div>
 </div>
 <h2>Diagnosis</h2>
-<div class="field section"><label>Clinical Diagnosis</label><p>${data.diagnosis||"—"}</p></div>
-<div class="field section"><label>Differential Diagnosis</label><p>${data.diffDx||"—"}</p></div>
-<div class="field section"><label>Practitioner Notes</label><p>${data.clinicalNotes||"—"}</p></div>
+<div class="field section"><label>Clinical Diagnosis</label><p>${data.diagnosis||"â€”"}</p></div>
+<div class="field section"><label>Differential Diagnosis</label><p>${data.diffDx||"â€”"}</p></div>
+<div class="field section"><label>Practitioner Notes</label><p>${data.clinicalNotes||"â€”"}</p></div>
 <h2>Treatment Plan</h2>
-<div class="field section"><label>Pathya (Suitable)</label><p>${data.pathya||"—"}</p></div>
-<div class="field section"><label>Apathya (To Avoid)</label><p>${data.apathya||"—"}</p></div>
-<div class="field"><label>Follow-up Date</label><p>${data.followup||"—"}</p></div>`);
+<div class="field section"><label>Pathya (Suitable)</label><p>${data.pathya||"â€”"}</p></div>
+<div class="field section"><label>Apathya (To Avoid)</label><p>${data.apathya||"â€”"}</p></div>
+<div class="field"><label>Follow-up Date</label><p>${data.followup||"â€”"}</p></div>`);
 }
 
-/* ─── Shared ─── */
+/* â”€â”€â”€ Shared â”€â”€â”€ */
 const Card = ({ children, style }: { children: React.ReactNode; style?: React.CSSProperties }) => (
   <div style={{ background: "#fff", border: "1px solid var(--border-color)", borderRadius: "14px", ...style }}>{children}</div>
 );
@@ -122,25 +124,25 @@ const labelStyle: React.CSSProperties = { display: "block", fontSize: "0.72rem",
 const FIELD_DEMOS: Record<string, string> = {
   name: "Aarav Mehta", age: "34", blood: "B+", phone: "+91 98765 43210",
   email: "aarav.mehta@email.com", address: "42 MG Road, Bengaluru, Karnataka 560001",
-  emergency: "Priya Mehta — +91 98765 43211", abha: "91-1234-5678-9012",
+  emergency: "Priya Mehta â€” +91 98765 43211", abha: "91-1234-5678-9012",
   complaint: "Chronic lower back pain with stiffness, worse in the morning",
   duration: "3 months",
   ahara: "Irregular meals, predominantly dry and cold food. Skips breakfast frequently. Prefers processed foods.",
-  vihara: "Sedentary lifestyle, long screen time, irregular sleep 11pm–6am, minimal outdoor activity.",
-  familyHistory: "Father — Type 2 Diabetes. Mother — Hypertension and joint pain.",
+  vihara: "Sedentary lifestyle, long screen time, irregular sleep 11pmâ€“6am, minimal outdoor activity.",
+  familyHistory: "Father â€” Type 2 Diabetes. Mother â€” Hypertension and joint pain.",
   pastHistory: "Childhood asthma (resolved). Typhoid fever 2015.",
-  medications: "Pantoprazole 40mg OD — for acid reflux.",
-  allergies: "Dust — sneezing. No known drug allergies.",
+  medications: "Pantoprazole 40mg OD â€” for acid reflux.",
+  allergies: "Dust â€” sneezing. No known drug allergies.",
   srotas: "Annavaha Srotas, Purishavaha Srotas, Asthivaha Srotas",
-  samprapti: "Vata prakopa due to Vatavardaka Ahara-Vihara → Sthana-Samshraya in Kati → Kati Shoola",
-  agniBiomarker: "Mandagni — irregular digestion, bloating, undigested food particles in stool",
-  bp: "118/76 mmHg", nadi: "Vata-Pitta, 72 bpm, thin, rapid", temp: "98.4°F",
+  samprapti: "Vata prakopa due to Vatavardaka Ahara-Vihara â†’ Sthana-Samshraya in Kati â†’ Kati Shoola",
+  agniBiomarker: "Mandagni â€” irregular digestion, bloating, undigested food particles in stool",
+  bp: "118/76 mmHg", nadi: "Vata-Pitta, 72 bpm, thin, rapid", temp: "98.4Â°F",
   weight: "71 kg", skin: "Dry, rough (Ruksha)", bodyFrame: "Medium (Madhyama Sara)",
   bloodGroup: "B+", jihva: "Coated white (Sama Jihva, Ama indication)", drik: "Clear, mild redness",
   bowel: "Irregular, once daily, dry and hard occasionally",
   labs: "CBC, LFT, KFT, Lipid Profile, HbA1c, Thyroid Panel",
-  labFindings: "CBC — normal. LFT — mild elevation AST. Lipid profile — borderline high LDL.",
-  diagnosis: "Kati Shoola — Amavata with Vata-Pitta predominance",
+  labFindings: "CBC â€” normal. LFT â€” mild elevation AST. Lipid profile â€” borderline high LDL.",
+  diagnosis: "Kati Shoola â€” Amavata with Vata-Pitta predominance",
   diffDx: "Katishoola from Disc herniation, Spondylosis, Osteoporosis",
   clinicalNotes: "Patient presents with 3-month history of lower back pain with stiffness. Vata-Pitta constitution with Mandagni and Ama formation. Aggravated by cold, sedentary habits.",
   pathya: "Warm cooked food, buttermilk, coriander, fennel, ghee in moderation, regular meal timings.",
@@ -163,7 +165,7 @@ function VoiceFill({ fieldKey, onFill }: { fieldKey: string; onFill: (val: strin
   );
 }
 
-/* ─── Dashboard ─── */
+/* â”€â”€â”€ Dashboard â”€â”€â”€ */
 function Dashboard({ onGo, onViewPatient }: { onGo: (s: Section) => void; onViewPatient: (p: typeof DOCTOR_PATIENTS[0]) => void }) {
   const { t } = useT();
   const todayApts = APPOINTMENTS.filter(a => a.date === "14 Mar 2024" && a.doctor === "Dr. Priya Sharma");
@@ -211,7 +213,7 @@ function Dashboard({ onGo, onViewPatient }: { onGo: (s: Section) => void; onView
               <div style={{ fontFamily: "'DM Mono', monospace", fontSize: "0.78rem", color: "var(--text-muted)", minWidth: 44 }}>{apt.time}</div>
               <div style={{ flex: 1 }}>
                 <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "var(--text-primary)" }}>{apt.patient}</div>
-                <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>{apt.type} · {apt.duration}</div>
+                <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>{apt.type} Â· {apt.duration}</div>
               </div>
               <Badge label={apt.type} color={apt.type === "Follow-up" ? "green" : "gold"} />
             </div>
@@ -240,7 +242,7 @@ function Dashboard({ onGo, onViewPatient }: { onGo: (s: Section) => void; onView
   );
 }
 
-/* ─── Patient Registry — Gender filter removed ─── */
+/* â”€â”€â”€ Patient Registry â€” Gender filter removed â”€â”€â”€ */
 function PatientRegistry({ selectedPatient, onSelect }: { selectedPatient: typeof DOCTOR_PATIENTS[0] | null; onSelect: (p: typeof DOCTOR_PATIENTS[0] | null) => void }) {
   const { t } = useT();
   const [search, setSearch] = useState("");
@@ -298,7 +300,7 @@ function PatientRegistry({ selectedPatient, onSelect }: { selectedPatient: typeo
                     </div>
                     <div>
                       <div style={{ fontWeight: 600, color: "var(--text-primary)" }}>{p.name}</div>
-                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>{p.age} yrs · {p.dosha}</div>
+                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>{p.age} yrs Â· {p.dosha}</div>
                     </div>
                   </div>
                 </td>
@@ -318,7 +320,7 @@ function PatientRegistry({ selectedPatient, onSelect }: { selectedPatient: typeo
   );
 }
 
-/* ─── Patient Detail ─── */
+/* â”€â”€â”€ Patient Detail â”€â”€â”€ */
 function PatientDetail({ patient, onBack }: { patient: typeof DOCTOR_PATIENTS[0]; onBack: () => void }) {
   const { t } = useT();
   const [selectedRecord, setSelectedRecord] = useState<typeof RECORDS[0] | null>(null);
@@ -371,7 +373,7 @@ function PatientDetail({ patient, onBack }: { patient: typeof DOCTOR_PATIENTS[0]
                   <Badge label={rec.status === "ongoing" ? "Ongoing" : "Resolved"} color={rec.status === "ongoing" ? "gold" : "green"} />
                 </div>
                 <p style={{ color: "var(--text-secondary)", fontSize: "0.82rem", lineHeight: 1.5, marginBottom: "0.5rem" }}>{rec.summary}</p>
-                <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>{rec.id} · {rec.date} · Dosha: {rec.dosha}</div>
+                <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>{rec.id} Â· {rec.date} Â· Dosha: {rec.dosha}</div>
                 <div style={{ marginTop: "0.5rem", fontSize: "0.8rem", color: "var(--text-secondary)" }}>Dx: {rec.diagnosis}</div>
               </div>
               <Icon name="arrow-right" size={18} color="var(--sage)" />
@@ -387,7 +389,7 @@ function PatientDetail({ patient, onBack }: { patient: typeof DOCTOR_PATIENTS[0]
               <div>
                 <Badge label={selectedRecord.status === "ongoing" ? "Ongoing" : "Resolved"} color={selectedRecord.status === "ongoing" ? "gold" : "green"} />
                 <h2 style={{ fontFamily: "'Lora', serif", fontSize: "1.2rem", fontWeight: 600, color: "var(--text-primary)", marginTop: "0.35rem" }}>{selectedRecord.problem}</h2>
-                <p style={{ color: "var(--text-muted)", fontSize: "0.75rem" }}>{selectedRecord.id} · {selectedRecord.date} · {selectedRecord.doctor}</p>
+                <p style={{ color: "var(--text-muted)", fontSize: "0.75rem" }}>{selectedRecord.id} Â· {selectedRecord.date} Â· {selectedRecord.doctor}</p>
               </div>
               <button onClick={() => setSelectedRecord(null)} style={{ background: "var(--cream)", border: "1px solid var(--border-color)", borderRadius: "50%", width: 36, height: 36, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
                 <Icon name="close" size={17} color="var(--text-secondary)" />
@@ -428,7 +430,7 @@ function PatientDetail({ patient, onBack }: { patient: typeof DOCTOR_PATIENTS[0]
   );
 }
 
-/* ─── Combined New Case ─── */
+/* â”€â”€â”€ Combined New Case â”€â”€â”€ */
 function NewCase() {
   const { t } = useT();
   const CASE_STEPS = [
@@ -445,6 +447,10 @@ function NewCase() {
   const [step, setStep] = useState(0);
   const [data, setData] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState(false);
+  const [aiResult, setAiResult] = useState<any>(null);
+  const [reviewingAI, setReviewingAI] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [complaints, setComplaints] = useState([{ complaint: "", duration: "" }]);
   const [voiceRecording, setVoiceRecording] = useState(false);
   const [voiceDone, setVoiceDone] = useState(false);
@@ -468,6 +474,99 @@ function NewCase() {
     setVoiceField(null);
   };
 
+  if (reviewingAI && aiResult) return (
+    <div style={{ padding: "2.5rem", maxWidth: 900, margin: "0 auto" }}>
+      <h2>AI Case Review</h2>
+      <p style={{ color: "#666" }}>
+        Review the information extracted by AI before saving the case.
+      </p>
+
+      {aiResult.red_flags?.length > 0 && (
+        <div className="card" style={{ border: "2px solid #c62828", marginBottom: "1rem" }}>
+          <h3 style={{ color: "#c62828" }}>⚠ Red Flags</h3>
+          {aiResult.red_flags.map((flag: string, index: number) => (
+            <p key={index}>{flag}</p>
+          ))}
+        </div>
+      )}
+
+      <div className="card">
+        <h3>Clinical Information</h3>
+        <p><strong>Chief Complaint:</strong> {aiResult.chief_complaint || "Not provided"}</p>
+        <p><strong>Duration:</strong> {aiResult.duration || "Not provided"}</p>
+        <p><strong>Symptoms:</strong> {aiResult.symptoms?.join(", ") || "Not provided"}</p>
+        <p><strong>Medical History:</strong> {aiResult.medical_history?.join(", ") || "Not provided"}</p>
+        <p><strong>Medicines:</strong> {aiResult.current_medicines?.join(", ") || "Not provided"}</p>
+        <p><strong>Allergies:</strong> {aiResult.allergies?.join(", ") || "Not provided"}</p>
+        <p><strong>Previous Treatment:</strong> {aiResult.previous_treatment?.join(", ") || "Not provided"}</p>
+      </div>
+
+      <div className="card">
+        <h3>AYUSH Assessment</h3>
+        <p><strong>Prakriti:</strong> {aiResult.prakriti || "Not provided"}</p>
+        <p><strong>Vikriti:</strong> {aiResult.vikriti || "Not provided"}</p>
+        <p><strong>Agni:</strong> {aiResult.agni || "Not provided"}</p>
+        <p><strong>Koshtha:</strong> {aiResult.koshtha || "Not provided"}</p>
+        <p><strong>Ahara:</strong> {aiResult.ahara || "Not provided"}</p>
+        <p><strong>Vihara:</strong> {aiResult.vihara || "Not provided"}</p>
+        <p><strong>Nidana:</strong> {aiResult.nidana?.join(", ") || "Not provided"}</p>
+        <p><strong>Samprapti:</strong> {aiResult.samprapti || "Not provided"}</p>
+      </div>
+
+      <div className="card">
+        <h3>Doctor Summary</h3>
+        <p style={{ whiteSpace: "pre-wrap" }}>
+          {aiResult.doctor_summary || aiResult.summary || "No summary generated."}
+        </p>
+      </div>
+
+      <div style={{ marginTop: "1.5rem", display: "flex", gap: "1rem" }}>
+        <button className="btn-outline" onClick={() => setReviewingAI(false)}>
+          Back to Case
+        </button>
+        <button
+          className="btn-gold"
+          onClick={async () => {
+            try {
+              await createCaseRecord({
+                sourceNotes: Object.values(data).filter(Boolean).join(". "),
+                chief_complaint: aiResult.chief_complaint || null,
+                symptoms: aiResult.symptoms || [],
+                duration: aiResult.duration || null,
+                medical_history: aiResult.medical_history?.join(", ") || null,
+                current_medicines: aiResult.current_medicines || [],
+                allergies: aiResult.allergies?.join(", ") || null,
+                prakriti: aiResult.prakriti || null,
+                vikriti: aiResult.vikriti || null,
+                agni: aiResult.agni || null,
+                koshtha: aiResult.koshtha || null,
+                ahara: aiResult.ahara || null,
+                vihara: aiResult.vihara || null,
+                nidana: aiResult.nidana?.join(", ") || null,
+                samprapti: aiResult.samprapti || null,
+                dashavidha_pariksha: JSON.stringify(aiResult.dashavidha_pariksha || {}),
+                missing_information: aiResult.missing_information || [],
+                red_flags: aiResult.red_flags || [],
+                doctor_verification_required: true,
+              });
+
+              setReviewingAI(false);
+              setSaved(true);
+            } catch (error) {
+              console.error("Firebase case save failed", error);
+              alert("Could not save the case. Please try again.");
+            }
+          }}
+        >
+          Approve & Save Case
+        </button>
+      </div>
+
+      <p style={{ marginTop: "1rem", color: "#666" }}>
+        Doctor verification required. AI does not diagnose or prescribe.
+      </p>
+    </div>
+  );
   if (saved) return (
     <div style={{ padding: "2.5rem", maxWidth: 600 }}>
       <div style={{ background: "#fff", border: "1px solid var(--border-color)", borderRadius: "18px", padding: "3rem 2rem", textAlign: "center" }}>
@@ -509,7 +608,7 @@ function NewCase() {
       <div style={{ background: "#fff", border: "1px solid var(--border-color)", borderRadius: "18px", padding: "2rem", maxWidth: 820 }}>
         <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1.1rem", fontWeight: 600, color: "var(--text-primary)", marginBottom: "1.5rem" }}>{CASE_STEPS[step]}</h3>
 
-        {/* Step 0 — Patient Details */}
+        {/* Step 0 â€” Patient Details */}
         {step === 0 && (
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1.1rem" }}>
             {[["Full Name","name","text",2],["Patient ID (AYU)","pid","text",2],["Age","age","number",1],["Blood Group","blood","text",1],["Phone","phone","tel",1],["Email","email","email",2],["Address","address","text",2],["Emergency Contact","emergency","text",1],["ABHA ID","abha","text",1]].map(([label,key,type,span]) => (
@@ -524,7 +623,7 @@ function NewCase() {
           </div>
         )}
 
-        {/* Step 1 — Chief Complaints */}
+        {/* Step 1 â€” Chief Complaints */}
         {step === 1 && (
           <div>
             <p style={{ color: "var(--text-muted)", fontSize: "0.82rem", marginBottom: "1rem" }}>Add all presenting complaints with duration. Use the mic to dictate each complaint.</p>
@@ -533,7 +632,7 @@ function NewCase() {
                 <div style={{ flex: 2 }}>
                   {i === 0 && <label style={labelStyle}>{t("dr.case.complaint")}</label>}
                   <div style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
-                    <input style={{ ...inputStyle, flex: 1 }} placeholder="Primary complaint…" value={c.complaint} onChange={e => { const n = [...complaints]; n[i].complaint = e.target.value; setComplaints(n); }} />
+                    <input style={{ ...inputStyle, flex: 1 }} placeholder="Primary complaintâ€¦" value={c.complaint} onChange={e => { const n = [...complaints]; n[i].complaint = e.target.value; setComplaints(n); }} />
                     <VoiceFill fieldKey="complaint" onFill={v => { const n = [...complaints]; n[i].complaint = v; setComplaints(n); }} />
                   </div>
                 </div>
@@ -553,7 +652,7 @@ function NewCase() {
           </div>
         )}
 
-        {/* Step 2 — Case History with voice input */}
+        {/* Step 2 â€” Case History with voice input */}
         {step === 2 && (
           <div style={{ display: "flex", flexDirection: "column", gap: "1.1rem" }}>
             {/* Voice input banner */}
@@ -564,7 +663,7 @@ function NewCase() {
               </div>
               <div style={{ flex: 1 }}>
                 <div style={{ fontWeight: 600, fontSize: "0.85rem", color: "var(--text-primary)", marginBottom: "0.2rem" }}>
-                  {voiceRecording ? "Recording… Tap to stop" : voiceDone ? "Transcript ready — review below" : "AyurVoice — Dictate case history"}
+                  {voiceRecording ? "Recordingâ€¦ Tap to stop" : voiceDone ? "Transcript ready â€” review below" : "AyurVoice â€” Dictate case history"}
                 </div>
                 <div style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
                   {voiceRecording ? "Speak clearly. Dictate diet, lifestyle, history and medications." : voiceDone ? "Review the transcript and save it to the relevant field." : "Tap the mic to dictate case history hands-free."}
@@ -598,28 +697,28 @@ function NewCase() {
           </div>
         )}
 
-        {/* Step 3 — Ayurvedic Assessment */}
+        {/* Step 3 â€” Ayurvedic Assessment */}
         {step === 3 && (
           <div style={{ display: "flex", flexDirection: "column", gap: "1.1rem" }}>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1.1rem" }}>
               <div>
                 <label style={labelStyle}>{t("dr.case.prakritiLabel")}</label>
                 <select style={{ ...inputStyle }} value={data.prakriti||""} onChange={e => update("prakriti",e.target.value)}>
-                  <option value="">Select…</option>
+                  <option value="">Selectâ€¦</option>
                   {["Vata","Pitta","Kapha","Vata-Pitta","Pitta-Kapha","Vata-Kapha","Tridosha"].map(o => <option key={o}>{o}</option>)}
                 </select>
               </div>
               <div>
                 <label style={labelStyle}>{t("dr.case.vikritiLabel")}</label>
                 <select style={{ ...inputStyle }} value={data.vikriti||""} onChange={e => update("vikriti",e.target.value)}>
-                  <option value="">Select…</option>
+                  <option value="">Selectâ€¦</option>
                   {["Vata Vikriti","Pitta Vikriti","Kapha Vikriti","Vata Dosha Vikriti","Mixed"].map(o => <option key={o}>{o}</option>)}
                 </select>
               </div>
               <div>
                 <label style={labelStyle}>{t("dr.case.agniLabel")}</label>
                 <select style={{ ...inputStyle }} value={data.agni||""} onChange={e => update("agni",e.target.value)}>
-                  <option value="">Select…</option>
+                  <option value="">Selectâ€¦</option>
                   {["Samagni","Vishamagni","Tikshnagni","Mandagni"].map(o => <option key={o}>{o}</option>)}
                 </select>
               </div>
@@ -636,7 +735,7 @@ function NewCase() {
                 <label style={{ ...labelStyle, marginBottom: 0 }}>{t("dr.case.samprapti")}</label>
                 <VoiceFill fieldKey="samprapti" onFill={v => update("samprapti", v)} />
               </div>
-              <textarea rows={3} style={{ ...inputStyle, resize: "vertical" }} placeholder="Describe clinical pathogenesis stages…" value={data.samprapti||""} onChange={e => update("samprapti",e.target.value)} />
+              <textarea rows={3} style={{ ...inputStyle, resize: "vertical" }} placeholder="Describe clinical pathogenesis stagesâ€¦" value={data.samprapti||""} onChange={e => update("samprapti",e.target.value)} />
             </div>
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.35rem" }}>
@@ -648,7 +747,7 @@ function NewCase() {
           </div>
         )}
 
-        {/* Step 4 — Clinical Examination */}
+        {/* Step 4 â€” Clinical Examination */}
         {step === 4 && (
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1.1rem" }}>
             {[
@@ -674,7 +773,7 @@ function NewCase() {
           </div>
         )}
 
-        {/* Step 5 — Investigations */}
+        {/* Step 5 â€” Investigations */}
         {step === 5 && (
           <div style={{ display: "flex", flexDirection: "column", gap: "1.1rem" }}>
             <div>
@@ -682,14 +781,14 @@ function NewCase() {
                 <label style={{ ...labelStyle, marginBottom: 0 }}>{t("dr.case.labsOrdered")}</label>
                 <VoiceFill fieldKey="labs" onFill={v => update("labs", v)} />
               </div>
-              <textarea rows={3} style={{ ...inputStyle, resize: "vertical" }} placeholder="CBC, LFT, KFT, Lipid profile…" value={data.labs||""} onChange={e => update("labs",e.target.value)} />
+              <textarea rows={3} style={{ ...inputStyle, resize: "vertical" }} placeholder="CBC, LFT, KFT, Lipid profileâ€¦" value={data.labs||""} onChange={e => update("labs",e.target.value)} />
             </div>
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.35rem" }}>
                 <label style={{ ...labelStyle, marginBottom: 0 }}>{t("dr.case.labFindings")}</label>
                 <VoiceFill fieldKey="labFindings" onFill={v => update("labFindings", v)} />
               </div>
-              <textarea rows={3} style={{ ...inputStyle, resize: "vertical" }} placeholder="Results and interpretation…" value={data.labFindings||""} onChange={e => update("labFindings",e.target.value)} />
+              <textarea rows={3} style={{ ...inputStyle, resize: "vertical" }} placeholder="Results and interpretationâ€¦" value={data.labFindings||""} onChange={e => update("labFindings",e.target.value)} />
             </div>
             <div style={{ border: "2px dashed var(--border-color)", borderRadius: "12px", padding: "1.5rem", textAlign: "center", cursor: "pointer" }}>
               <Icon name="upload" size={26} color="var(--text-muted)" />
@@ -698,7 +797,7 @@ function NewCase() {
           </div>
         )}
 
-        {/* Step 6 — Diagnosis */}
+        {/* Step 6 â€” Diagnosis */}
         {step === 6 && (
           <div style={{ display: "flex", flexDirection: "column", gap: "1.1rem" }}>
             <div>
@@ -720,16 +819,16 @@ function NewCase() {
                 <label style={{ ...labelStyle, marginBottom: 0 }}>{t("dr.case.clinicalNotes")}</label>
                 <VoiceFill fieldKey="clinicalNotes" onFill={v => update("clinicalNotes", v)} />
               </div>
-              <textarea rows={4} style={{ ...inputStyle, resize: "vertical" }} placeholder="Clinical notes and observations…" value={data.clinicalNotes||""} onChange={e => update("clinicalNotes",e.target.value)} />
+              <textarea rows={4} style={{ ...inputStyle, resize: "vertical" }} placeholder="Clinical notes and observationsâ€¦" value={data.clinicalNotes||""} onChange={e => update("clinicalNotes",e.target.value)} />
             </div>
           </div>
         )}
 
-        {/* Step 7 — Treatment Plan */}
+        {/* Step 7 â€” Treatment Plan */}
         {step === 7 && (
           <div style={{ display: "flex", flexDirection: "column", gap: "1.1rem" }}>
             <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600 }}>{t("dr.case.herbalRegimen")}</div>
-            {["Avipattikar Churna — 3g — Before meals — Twice daily — Anupana: warm water","Amrutharishtam — 15ml — After meals — Twice daily","Shankh Bhasma — 250mg — With honey — Morning"].map((m, i) => (
+            {["Avipattikar Churna â€” 3g â€” Before meals â€” Twice daily â€” Anupana: warm water","Amrutharishtam â€” 15ml â€” After meals â€” Twice daily","Shankh Bhasma â€” 250mg â€” With honey â€” Morning"].map((m, i) => (
               <div key={i} style={{ display: "flex", gap: "0.6rem", alignItems: "center" }}>
                 <input style={{ ...inputStyle }} defaultValue={m} />
                 <button style={{ background: "none", border: "none", cursor: "pointer" }}><Icon name="close" size={16} color="var(--text-muted)" /></button>
@@ -760,12 +859,47 @@ function NewCase() {
         )}
 
         <div style={{ display: "flex", justifyContent: "space-between", marginTop: "2rem", paddingTop: "1.25rem", borderTop: "1px solid var(--border-color)" }}>
-          <button className="btn-outline" onClick={() => step > 0 ? setStep(s => s-1) : undefined} style={{ visibility: step === 0 ? "hidden" : "visible" }}>← {t("common.previous")}</button>
+          <button className="btn-outline" onClick={() => step > 0 ? setStep(s => s-1) : undefined} style={{ visibility: step === 0 ? "hidden" : "visible" }}>â† {t("common.previous")}</button>
           <div style={{ display: "flex", gap: "0.75rem" }}>
             <button style={{ background: "none", border: "1px solid var(--border-color)", borderRadius: "100px", padding: "0.65rem 1.25rem", fontSize: "0.82rem", cursor: "pointer", color: "var(--text-secondary)" }}>{t("common.saveDraft")}</button>
             {step < CASE_STEPS.length - 1
-              ? <button className="btn-primary" onClick={() => setStep(s => s+1)}>{t("common.continue")} →</button>
-              : <button className="btn-gold" onClick={() => setSaved(true)}>{t("dr.case.savePrint")}</button>
+              ? <button className="btn-primary" onClick={() => setStep(s => s+1)}>{t("common.continue")} â†’</button>
+              : <button className="btn-gold" onClick={async () => {
+  const complaint = complaints.find(c => c.complaint.trim()) || { complaint: "", duration: "" };
+
+const notes = [
+  `Chief complaint: ${complaint.complaint}`,
+  `Duration: ${complaint.duration}`,
+  `Ahara: ${data.ahara || ""}`,
+  `Vihara: ${data.vihara || ""}`,
+  `Family history: ${data.familyHistory || ""}`,
+  `Past medical history: ${data.pastHistory || ""}`,
+  `Current medications: ${data.medications || ""}`,
+  `Allergies: ${data.allergies || ""}`,
+  `Prakriti: ${data.prakriti || ""}`,
+  `Vikriti: ${data.vikriti || ""}`,
+  `Agni: ${data.agni || ""}`,
+  `Koshtha: ${data.koshtha || ""}`,
+  `Srotas: ${data.srotas || ""}`,
+  `Samprapti: ${data.samprapti || ""}`,
+  `Agni biomarker notes: ${data.agniBiomarker || ""}`,
+  `Clinical examination: BP ${data.bp || ""}, pulse ${data.nadi || ""}, temperature ${data.temp || ""}, weight ${data.weight || ""}, skin ${data.skin || ""}, body frame ${data.bodyFrame || ""}, blood group ${data.bloodGroup || ""}, tongue ${data.jihva || ""}, eyes ${data.drik || ""}, bowel habits ${data.bowel || ""}`,
+  `Investigations: ${data.labs || ""} ${data.labFindings || ""}`,
+].filter(Boolean).join(". ");
+  try {
+    setAiLoading(true);
+    setAiError(null);
+
+    const result = await extractCaseWithAI(notes, true);
+    setAiResult(result);
+    setReviewingAI(true);
+  } catch (error) {
+    console.error("AI extraction failed", error);
+    setAiError(error instanceof Error ? error.message : "AI extraction failed");
+  } finally {
+    setAiLoading(false);
+  }
+}}>{t("dr.case.savePrint")}</button>
             }
           </div>
         </div>
@@ -774,7 +908,7 @@ function NewCase() {
   );
 }
 
-/* ─── Appointments ─── */
+/* â”€â”€â”€ Appointments â”€â”€â”€ */
 function DoctorAppointments() {
   const { t } = useT();
   const [view, setView] = useState<"list"|"week">("list");
@@ -842,29 +976,29 @@ function DoctorAppointments() {
   );
 }
 
-/* ─── AyurCare Voice Taking ─── */
+/* â”€â”€â”€ AyurCare Voice Taking â”€â”€â”€ */
 const VOICE_RAW = `Patient: Aarav Mehta, 34 years old. Chief complaint: chronic lower back pain for about 3 months, worse with prolonged sitting and cold weather. Also reports mild indigestion and disturbed sleep.
 
 History: Sedentary job, irregular meals, high stress. No known drug allergies. Father had diabetes and arthritis.
 
-Doctor assessment: Vata-dominant constitution with Vata-Kapha Vikriti. Mandagni noted. Kati Shoola diagnosis — likely due to Vata aggravation in lumbar region.
+Doctor assessment: Vata-dominant constitution with Vata-Kapha Vikriti. Mandagni noted. Kati Shoola diagnosis â€” likely due to Vata aggravation in lumbar region.
 
 Treatment plan: Kati Basti with Dhanvantaram Taila weekly for 4 weeks. Dashamoola Kashayam 15ml twice daily before meals with warm water. Ashwagandha Churna 3g at bedtime with warm milk. Warm sesame oil self-massage nightly.
 
 Diet: Warm cooked food, avoid cold and dry food, regular meal timings. Follow up in 5 weeks.`;
 
 const VOICE_SUMMARY = `Patient: Aarav Mehta (34 yrs)
-Chief Complaint: Chronic lower back pain × 3 months; aggravated by prolonged sitting and cold weather. Associated: mild indigestion, disturbed sleep.
+Chief Complaint: Chronic lower back pain Ã— 3 months; aggravated by prolonged sitting and cold weather. Associated: mild indigestion, disturbed sleep.
 History: Sedentary lifestyle, irregular meals, high stress. Family Hx: Diabetes (Father), Arthritis (Father).
-Diagnosis: Kati Shoola — Vata-Kapha Vikriti, Mandagni.
+Diagnosis: Kati Shoola â€” Vata-Kapha Vikriti, Mandagni.
 Treatment:
-  • Kati Basti — Dhanvantaram Taila — weekly × 4 weeks
-  • Dashamoola Kashayam — 15 ml BID before meals (warm water)
-  • Ashwagandha Churna — 3 g HS with warm milk
-  • Warm sesame oil self-massage — nightly
+  â€¢ Kati Basti â€” Dhanvantaram Taila â€” weekly Ã— 4 weeks
+  â€¢ Dashamoola Kashayam â€” 15 ml BID before meals (warm water)
+  â€¢ Ashwagandha Churna â€” 3 g HS with warm milk
+  â€¢ Warm sesame oil self-massage â€” nightly
 Diet: Warm cooked food; avoid cold/dry/fried foods; regular timings.
 Follow-up: 5 weeks
-Pharmacy Instructions: Dispatch Dashamoola Kashayam (300 ml × 2), Ashwagandha Churna (60 g × 1). Label: twice daily before meals and at bedtime.`;
+Pharmacy Instructions: Dispatch Dashamoola Kashayam (300 ml Ã— 2), Ashwagandha Churna (60 g Ã— 1). Label: twice daily before meals and at bedtime.`;
 
 function VoiceCaseTaking() {
   const { t } = useT();
@@ -873,7 +1007,7 @@ function VoiceCaseTaking() {
 
   return (
     <div style={{ padding: "2.5rem", maxWidth: 700 }}>
-      <SectionHeader title="AyurCare Voice Taking" sub="Speak naturally during consultation — speech is transcribed and a clinical summary is generated for pharmacy." />
+      <SectionHeader title="AyurCare Voice Taking" sub="Speak naturally during consultation â€” speech is transcribed and a clinical summary is generated for pharmacy." />
 
       {/* Stage: idle */}
       {stage === "idle" && (
@@ -892,7 +1026,7 @@ function VoiceCaseTaking() {
           <div onClick={() => setStage("transcript")} style={{ width: 100, height: 100, borderRadius: "50%", margin: "0 auto 1.5rem", background: "#FEE2E2", border: "3px solid #EF4444", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", boxShadow: "0 0 0 14px rgba(239,68,68,0.1)", animation: "pulse 1.5s infinite" }}>
             <Icon name="mic" size={38} color="#EF4444" />
           </div>
-          <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1.15rem", fontWeight: 600, color: "var(--text-primary)", marginBottom: "0.5rem" }}>Recording…</h3>
+          <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1.15rem", fontWeight: 600, color: "var(--text-primary)", marginBottom: "0.5rem" }}>Recordingâ€¦</h3>
           <p style={{ color: "var(--text-muted)", fontSize: "0.875rem", marginBottom: "1.5rem" }}>Speak clearly. Tap the mic again to stop recording.</p>
           <button className="btn-outline" onClick={() => setStage("idle")}>Cancel</button>
         </Card>
@@ -915,22 +1049,22 @@ function VoiceCaseTaking() {
         </div>
       )}
 
-      {/* Stage: summary — review & edit */}
+      {/* Stage: summary â€” review & edit */}
       {stage === "summary" && (
         <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
           <Card style={{ padding: "1.5rem 1.75rem" }}>
-            <div style={{ fontSize: "0.65rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.75rem" }}>Clinical Summary — Review Before Sending</div>
+            <div style={{ fontSize: "0.65rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.75rem" }}>Clinical Summary â€” Review Before Sending</div>
             <textarea rows={16} style={{ ...inputStyle, resize: "vertical", fontFamily: "'DM Mono', monospace", fontSize: "0.8rem", lineHeight: 1.7 }} value={editedSummary} onChange={e => setEditedSummary(e.target.value)} />
             <p style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "0.5rem" }}>Review and edit the summary above. This will be forwarded to the Pharmacy workflow.</p>
           </Card>
           <div style={{ display: "flex", gap: "1rem" }}>
             <button className="btn-gold" style={{ flex: 2, justifyContent: "center" }} onClick={() => setStage("sent")}>Confirm & Send to Pharmacy</button>
-            <button className="btn-outline" style={{ flex: 1, justifyContent: "center" }} onClick={() => setStage("transcript")}>← Back</button>
+            <button className="btn-outline" style={{ flex: 1, justifyContent: "center" }} onClick={() => setStage("transcript")}>â† Back</button>
           </div>
         </div>
       )}
 
-      {/* Stage: sent — confirmation */}
+      {/* Stage: sent â€” confirmation */}
       {stage === "sent" && (
         <Card style={{ padding: "3rem 2rem", textAlign: "center" }}>
           <div style={{ width: 64, height: 64, borderRadius: "50%", background: "#E8F5E3", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 1.25rem" }}>
@@ -940,7 +1074,7 @@ function VoiceCaseTaking() {
           <p style={{ color: "var(--text-muted)", fontSize: "0.875rem", lineHeight: 1.6, maxWidth: 400, margin: "0 auto 1.5rem" }}>The clinical summary has been forwarded to the Pharmacy workflow. Medicines will be prepared as per your prescription instructions.</p>
           <Card style={{ padding: "1rem 1.25rem", background: "var(--parchment)", textAlign: "left", marginBottom: "1.5rem" }}>
             <div style={{ fontSize: "0.65rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.5rem" }}>Pharmacy Instructions</div>
-            <p style={{ fontSize: "0.82rem", color: "var(--text-secondary)", lineHeight: 1.65 }}>Dashamoola Kashayam (300 ml × 2), Ashwagandha Churna (60 g × 1)<br />Label: twice daily before meals and at bedtime.<br />Patient: Aarav Mehta — Sent by Dr. Priya Sharma</p>
+            <p style={{ fontSize: "0.82rem", color: "var(--text-secondary)", lineHeight: 1.65 }}>Dashamoola Kashayam (300 ml Ã— 2), Ashwagandha Churna (60 g Ã— 1)<br />Label: twice daily before meals and at bedtime.<br />Patient: Aarav Mehta â€” Sent by Dr. Priya Sharma</p>
           </Card>
           <button className="btn-outline" onClick={() => { setStage("idle"); setEditedSummary(VOICE_SUMMARY); }}>New Recording</button>
         </Card>
@@ -949,7 +1083,7 @@ function VoiceCaseTaking() {
   );
 }
 
-/* ─── Reports & Analytics ─── */
+/* â”€â”€â”€ Reports & Analytics â”€â”€â”€ */
 function Reports() {
   const { t } = useT();
   return (
@@ -958,7 +1092,7 @@ function Reports() {
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1.5rem", marginBottom: "1.5rem" }}>
         {[
           [t("dr.rep.totalPatients"), "7", "This month"],
-          [t("dr.rep.casesMonth"), "12", "↑ 3 from last"],
+          [t("dr.rep.casesMonth"), "12", "â†‘ 3 from last"],
           [t("dr.rep.followupsDue"), "3", "This week"],
           [t("dr.rep.avgCasesDay"), "2.4", "14-day avg"],
         ].map(([l,v,s]) => (
@@ -1005,7 +1139,7 @@ function Reports() {
   );
 }
 
-/* ─── Notifications ─── */
+/* â”€â”€â”€ Notifications â”€â”€â”€ */
 function Notifications({ onNavigate }: { onNavigate: (s: Section) => void }) {
   const { t } = useT();
   const [notifs, setNotifs] = useState(NOTIFICATIONS);
@@ -1047,7 +1181,7 @@ function Notifications({ onNavigate }: { onNavigate: (s: Section) => void }) {
   );
 }
 
-/* ─── Settings — functional ─── */
+/* â”€â”€â”€ Settings â€” functional â”€â”€â”€ */
 function DoctorSettings({ onLogout }: { onLogout: () => void }) {
   const { t, lang, setLang } = useT();
   const [aptReminders, setAptReminders] = useState(true);
@@ -1075,7 +1209,7 @@ function DoctorSettings({ onLogout }: { onLogout: () => void }) {
         <div style={{ padding: "1rem 1.5rem", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "1rem" }}>
           <span style={{ fontSize: "0.875rem", color: "var(--text-primary)" }}>Display Language</span>
           <select value={lang} onChange={e => setLang(e.target.value as any)} style={{ padding: "0.45rem 0.8rem", border: "1.5px solid var(--border-color)", borderRadius: "8px", fontSize: "0.82rem", color: "var(--text-primary)", background: "#fff", cursor: "pointer" }}>
-            {[{code:"en",label:"English"},{code:"hi",label:"हिन्दी"},{code:"kn",label:"ಕನ್ನಡ"},{code:"te",label:"తెలుగు"},{code:"ta",label:"தமிழ்"},{code:"ml",label:"മലയാളം"},{code:"mr",label:"मराठी"},{code:"bn",label:"বাংলা"}].map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
+            {[{code:"en",label:"English"},{code:"hi",label:"à¤¹à¤¿à¤¨à¥à¤¦à¥€"},{code:"kn",label:"à²•à²¨à³à²¨à²¡"},{code:"te",label:"à°¤à±†à°²à±à°—à±"},{code:"ta",label:"à®¤à®®à®¿à®´à¯"},{code:"ml",label:"à´®à´²à´¯à´¾à´³à´‚"},{code:"mr",label:"à¤®à¤°à¤¾à¤ à¥€"},{code:"bn",label:"à¦¬à¦¾à¦‚à¦²à¦¾"}].map(l => <option key={l.code} value={l.code}>{l.label}</option>)}
           </select>
         </div>
       </Card>
@@ -1115,7 +1249,7 @@ function DoctorSettings({ onLogout }: { onLogout: () => void }) {
   );
 }
 
-/* ─── Portal Root ─── */
+/* â”€â”€â”€ Portal Root â”€â”€â”€ */
 export default function DoctorPortal({ onLogout }: Props) {
   const { t } = useT();
   const [section, setSection] = useState<Section>("dashboard");
@@ -1154,3 +1288,11 @@ export default function DoctorPortal({ onLogout }: Props) {
     </PortalLayout>
   );
 }
+
+
+
+
+
+
+
+
