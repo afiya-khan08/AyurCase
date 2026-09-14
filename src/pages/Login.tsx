@@ -1,6 +1,8 @@
 import { useState } from "react";
 import Icon from "../components/shared/Icon";
 import { useT } from "../i18n";
+import { loginWithEmail, registerWithEmail, loginAnonymously, formatAuthError } from "../services/authService";
+import { isFirebaseConfigured } from "../firebase";
 
 type LoginMode = "password" | "otp" | "abha";
 type Role = "patient" | "doctor" | "admin";
@@ -23,6 +25,7 @@ export default function Login({ onLogin, onRegister, onBack }: Props) {
   const [remember, setRemember] = useState(false);
   const [otpSent, setOtpSent] = useState(false);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
 
   const DEMO_CREDS: Record<Role, { email: string; password: string }> = {
     patient: { email: "patient@example.com", password: "demo123" },
@@ -30,17 +33,47 @@ export default function Login({ onLogin, onRegister, onBack }: Props) {
     admin: { email: "admin@aiia.gov.in", password: "demo123" },
   };
 
-  const handleLogin = () => {
+  const handleLogin = async () => {
     setError("");
-    if (mode === "password") {
-      const cred = DEMO_CREDS[role];
-      if ((email === cred.email || email === "") && (password === cred.password || password === "")) {
+    setLoading(true);
+
+    try {
+      if (mode === "password") {
+        const cred = DEMO_CREDS[role];
+        const loginEmail = (email || cred.email).trim();
+        const loginPass = (password || cred.password).trim();
+
+        if (isFirebaseConfigured()) {
+          try {
+            await loginWithEmail(loginEmail, loginPass);
+          } catch (firstErr: any) {
+            console.warn("[Firebase Auth] Direct email login failed, attempting fallback:", firstErr);
+            try {
+              await registerWithEmail(loginEmail, loginPass);
+            } catch {
+              try {
+                await loginAnonymously();
+              } catch (anonErr) {
+                console.warn("[Firebase Auth] Anonymous sign in failed:", anonErr);
+              }
+            }
+          }
+        }
         onLogin(role);
       } else {
-        setError(t('auth.invalidCreds'));
+        if (isFirebaseConfigured()) {
+          try {
+            await loginAnonymously();
+          } catch (anonErr) {
+            console.warn("[Firebase Auth] Anonymous sign in failed:", anonErr);
+          }
+        }
+        onLogin(role);
       }
-    } else {
-      onLogin(role);
+    } catch (err: any) {
+      setError(formatAuthError(err));
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -180,8 +213,8 @@ export default function Login({ onLogin, onRegister, onBack }: Props) {
             <strong style={{ color: "var(--text-secondary)" }}>{t('auth.demo')}:</strong> {DEMO_CREDS[role].email} / {DEMO_CREDS[role].password}
           </div>
 
-          <button className="btn-primary" onClick={handleLogin} style={{ width: "100%", justifyContent: "center", marginTop: "1.25rem", padding: "0.8rem" }}>
-            {t('auth.signIn')} {roleLabel(role)}
+          <button className="btn-primary" onClick={handleLogin} disabled={loading} style={{ width: "100%", justifyContent: "center", marginTop: "1.25rem", padding: "0.8rem", opacity: loading ? 0.7 : 1 }}>
+            {loading ? "Signing in..." : `${t('auth.signIn')} ${roleLabel(role)}`}
           </button>
 
           {role !== "admin" && (

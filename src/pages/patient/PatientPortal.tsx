@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import PortalLayout from "../../components/shared/PortalLayout";
 import Icon from "../../components/shared/Icon";
 import { useT } from "../../i18n";
 import { RECORDS, PRESCRIPTIONS, APPOINTMENTS, DOCUMENTS } from "../../data/sampleData";
+import { extractTextFromImage, sanitizeOcrText } from "../../services/ocrService";
+import { savePatientUploadedDocument, getPatientHistory, getActivePatientId } from "../../services/patientHistoryService";
+import { getOrCreateActiveCaseId } from "../../services/medicalCaseFirestoreService";
 
 type Section = "dashboard" | "appointments" | "records" | "prescriptions" | "documents" | "profile" | "settings";
 
@@ -448,67 +451,766 @@ function Prescriptions() {
 }
 
 /* ─── Documents ─── */
+interface PatientDocItem {
+  id: string;
+  name: string;
+  type: string;
+  date: string;
+  status: string;
+  size: string;
+  previewUrl?: string;
+  storageUrl?: string;
+  fileType?: string;
+  extractedText?: string;
+  confidence?: number;
+  file?: File;
+}
+
 function Documents() {
   const { t } = useT();
   const [uploading, setUploading] = useState(false);
+  const [docList, setDocList] = useState<PatientDocItem[]>(() => [...DOCUMENTS]);
+  const [isProcessingUpload, setIsProcessingUpload] = useState(false);
+  const [processingStatus, setProcessingStatus] = useState("");
+
+  // Form state
+  const [docType, setDocType] = useState("Lab Report");
+  const [docName, setDocName] = useState("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
+  const [previewModalDoc, setPreviewModalDoc] = useState<PatientDocItem | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // OCR Extraction & Edit State
+  const [extractedText, setExtractedText] = useState("");
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState("");
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [copiedText, setCopiedText] = useState(false);
+
+  // Load patient uploaded reports from Cloud Firestore (patientHistory)
+  useEffect(() => {
+    const targetPid = getActivePatientId() || "AYU-2026-00126";
+    getPatientHistory(targetPid).then(hist => {
+      if (hist && hist.uploadedDocuments && hist.uploadedDocuments.length > 0) {
+        const firestoreItems: PatientDocItem[] = hist.uploadedDocuments.map((d, idx) => ({
+          id: `FH-DOC-${idx + 1}`,
+          name: d.fileName,
+          type: d.category,
+          date: d.createdAt ? new Date(d.createdAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "Recorded",
+          status: "Saved in Cloud",
+          size: "Extracted",
+          previewUrl: d.storageUrl || undefined,
+          storageUrl: d.storageUrl,
+          fileType: d.fileType,
+          extractedText: d.extractedText,
+          confidence: d.confidence,
+        }));
+        setDocList(prev => {
+          const names = new Set(prev.map(p => p.name));
+          const additions = firestoreItems.filter(f => !names.has(f.name));
+          return [...additions, ...prev];
+        });
+      }
+    }).catch(err => console.warn("[PatientPortal] Failed to load history documents:", err));
+  }, []);
+
+  const formatFileSize = (bytes: number) => {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  };
+
+  const handleFile = (file: File) => {
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      setFormError("File size exceeds 15 MB limit. Please select a smaller file.");
+      return;
+    }
+    setFormError(null);
+    setOcrError(null);
+    setSelectedFile(file);
+    setExtractedText(""); // Clear previous extraction
+
+    // Auto-fill document name if empty
+    if (!docName.trim()) {
+      const cleanName = file.name.replace(/\.[^/.]+$/, "");
+      setDocName(cleanName);
+    }
+
+    // Generate local preview if image (only for in-browser visual confirmation)
+    if (file.type.startsWith("image/")) {
+      const url = URL.createObjectURL(file);
+      setFilePreviewUrl(url);
+    } else {
+      setFilePreviewUrl(null);
+    }
+  };
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      handleFile(file);
+    }
+  };
+
+  // 1. Local OCR Text Extraction using existing extractTextFromImage (Zero Cloud Storage upload)
+  const handleExtractText = async () => {
+    if (!selectedFile) {
+      setFormError("Please choose or drag a document file first.");
+      return;
+    }
+
+    setIsExtracting(true);
+    setOcrError(null);
+    setFormError(null);
+    setOcrProgress("Scanning document...");
+
+    try {
+      let text = "";
+      const isImg =
+        selectedFile.type.startsWith("image/") ||
+        /\.(png|jpe?g|webp|svg|bmp)$/i.test(selectedFile.name);
+
+      if (isImg) {
+        setOcrProgress("Scanning document...");
+        const ocrRes = await extractTextFromImage(selectedFile, (p) => {
+          if (p.progress < 40) {
+            setOcrProgress("Scanning document...");
+          } else if (p.progress < 90) {
+            setOcrProgress("Extracting text...");
+          } else {
+            setOcrProgress("Extraction complete");
+          }
+        });
+        const sanitized = sanitizeOcrText(ocrRes.text, docName.trim() || selectedFile.name);
+        text = sanitized.text;
+      } else if (selectedFile.type === "text/plain" || selectedFile.name.endsWith(".txt")) {
+        setOcrProgress("Extracting text...");
+        text = await selectedFile.text();
+      } else {
+        setOcrProgress("Extracting document metadata…");
+        text = `[${docType} Document: ${docName.trim() || selectedFile.name}]\nFile size: ${(selectedFile.size / 1024).toFixed(1)} KB\nPatient: Aarav Mehta (AYU-2026-00126)`;
+      }
+
+      setOcrProgress("Extraction complete");
+      setExtractedText(text);
+    } catch (err: any) {
+      console.error("[PatientPortal OCR] Error:", err);
+      setOcrError(err?.message || "Optical Character Recognition failed. Ensure the document image has adequate lighting and sharp contrast.");
+    } finally {
+      setIsExtracting(false);
+    }
+  };
+
+  // 2. Save Extracted Text & Metadata to patientHistory in Cloud Firestore
+  const handleSaveToPatientHistory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedFile) {
+      setFormError("Please choose or drag a document file to upload.");
+      return;
+    }
+
+    if (!extractedText.trim()) {
+      setFormError("Please click 'Extract Text' to run OCR extraction on this document before saving.");
+      return;
+    }
+
+    setIsSaving(true);
+    setFormError(null);
+
+    try {
+      const activePid = getActivePatientId() || "AYU-2026-00126";
+      const activeCaseId = getOrCreateActiveCaseId();
+
+      // Save ONLY extracted text + metadata to Cloud Firestore patientHistory (Zero Firebase Storage upload)
+      await savePatientUploadedDocument({
+        patientId: activePid,
+        caseId: activeCaseId,
+        fileName: docName.trim() || selectedFile.name,
+        fileType: selectedFile.type || (selectedFile.name.endsWith(".pdf") ? "application/pdf" : "application/octet-stream"),
+        category: docType,
+        extractedText: extractedText.trim(),
+      });
+
+      const now = new Date();
+      const formattedDate = now.toLocaleDateString("en-GB", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      });
+
+      const newDoc: PatientDocItem = {
+        id: "DOC-" + now.getFullYear() + "-" + String(Math.floor(100 + Math.random() * 900)),
+        name: docName.trim() || selectedFile.name,
+        type: docType,
+        date: formattedDate,
+        status: "Saved in Cloud",
+        size: "Extracted",
+        extractedText: extractedText.trim(),
+        fileType: selectedFile.type,
+      };
+
+      setDocList(prev => [newDoc, ...prev]);
+      setSuccessNotice(`"${newDoc.name}" extracted text saved directly to Patient History in Cloud Firestore.`);
+      setTimeout(() => setSuccessNotice(null), 4500);
+
+      // Clean up in-memory blob preview URL
+      if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
+
+      // Reset form
+      setSelectedFile(null);
+      setFilePreviewUrl(null);
+      setDocName("");
+      setDocType("Lab Report");
+      setExtractedText("");
+      setFormError(null);
+      setOcrError(null);
+      setUploading(false);
+    } catch (err: any) {
+      console.error("[PatientPortal] Save error:", err);
+      setFormError(err?.message || "Failed to save document to patient history.");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDelete = (id: string) => {
+    setDocList(prev => {
+      const item = prev.find(d => d.id === id);
+      if (item?.previewUrl && item.previewUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+      return prev.filter(d => d.id !== id);
+    });
+  };
+
+  const handleDownload = (doc: PatientDocItem) => {
+    if (doc.file) {
+      const url = URL.createObjectURL(doc.file);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = doc.name;
+      a.click();
+      URL.revokeObjectURL(url);
+    } else {
+      const summaryText = `AyurCase Patient Document\n========================\nDocument ID: ${doc.id}\nTitle: ${doc.name}\nType: ${doc.type}\nDate: ${doc.date}\nStatus: ${doc.status}\nPatient: Aarav Mehta (AYU-2026-00126)\nInstitution: All India Institute of Ayurveda (AIIA)`;
+      const blob = new Blob([summaryText], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${doc.name.replace(/\s+/g, "_")}.txt`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+  };
+
   return (
     <div style={{ padding: "2.5rem" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "1.75rem" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "1.75rem", flexWrap: "wrap", gap: "1rem" }}>
         <SectionHeader title={t("pt.doc.title")} sub={t("pt.doc.sub")} />
-        <button className="btn-primary" style={{ fontSize: "0.85rem" }} onClick={() => setUploading(true)}><Icon name="upload" size={15} color="var(--cream)" /> {t("common.upload")}</button>
+        <button className="btn-primary" style={{ fontSize: "0.85rem" }} onClick={() => setUploading(!uploading)}>
+          <Icon name={uploading ? "close" : "upload"} size={15} color="var(--cream)" />
+          {uploading ? "Close Upload" : t("common.upload")}
+        </button>
       </div>
+
+      {successNotice && (
+        <div style={{ background: "#E8F5E3", border: "1px solid var(--sage)", color: "var(--forest)", borderRadius: "10px", padding: "0.75rem 1rem", fontSize: "0.82rem", fontWeight: 600, marginBottom: "1.25rem", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+          <Icon name="check" size={16} color="var(--forest)" />
+          {successNotice}
+        </div>
+      )}
+
       {uploading && (
         <Card style={{ padding: "1.75rem", marginBottom: "1.5rem" }}>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "1rem" }}>
-            <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1rem", fontWeight: 600, color: "var(--text-primary)" }}>{t("pt.doc.uploadDoc")}</h3>
-            <button onClick={() => setUploading(false)} style={{ background: "none", border: "none", cursor: "pointer" }}><Icon name="close" size={18} color="var(--text-muted)" /></button>
+            <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1rem", fontWeight: 600, color: "var(--text-primary)" }}>
+              {t("pt.doc.uploadDoc")}
+            </h3>
+            <button
+              onClick={() => {
+                setUploading(false);
+                setSelectedFile(null);
+                setFilePreviewUrl(null);
+                setFormError(null);
+              }}
+              style={{ background: "none", border: "none", cursor: "pointer" }}
+            >
+              <Icon name="close" size={18} color="var(--text-muted)" />
+            </button>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem", marginBottom: "1rem" }}>
-            <div>
-              <label style={{ display: "block", fontSize: "0.72rem", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "0.35rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>{t("pt.doc.docType")}</label>
-              <select style={{ width: "100%", padding: "0.65rem 0.9rem", border: "1.5px solid var(--border-color)", borderRadius: "10px", fontSize: "0.875rem", background: "#fff", color: "var(--text-primary)" }}>
-                <option>Lab Report</option><option>Prescription</option><option>Diagnostic Scan</option><option>Clinical Prescription</option>
-              </select>
-            </div>
-            <div>
-              <label style={{ display: "block", fontSize: "0.72rem", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "0.35rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>{t("pt.doc.docName")}</label>
-              <input style={{ width: "100%", padding: "0.65rem 0.9rem", border: "1.5px solid var(--border-color)", borderRadius: "10px", fontSize: "0.875rem", background: "#fff", color: "var(--text-primary)" }} placeholder="e.g. Blood Report Mar 2024" />
-            </div>
-          </div>
-          <div style={{ border: "2px dashed var(--border-color)", borderRadius: "12px", padding: "2rem", textAlign: "center", cursor: "pointer" }}>
-            <Icon name="upload" size={32} color="var(--text-muted)" />
-            <p style={{ color: "var(--text-muted)", fontSize: "0.875rem", marginTop: "0.75rem" }}>{t("common.dropFile")}</p>
-            <p style={{ color: "var(--border-color)", fontSize: "0.75rem", marginTop: "0.25rem" }}>{t("common.fileHint")}</p>
-          </div>
-          <div style={{ display: "flex", gap: "1rem", marginTop: "1rem" }}>
-            <button className="btn-primary" style={{ fontSize: "0.85rem" }}>{t("common.upload")}</button>
-            <button className="btn-outline" style={{ fontSize: "0.85rem" }} onClick={() => setUploading(false)}>{t("common.cancel")}</button>
-          </div>
-        </Card>
-      )}
-      <Card>
-        <div style={{ padding: "1.25rem 1.5rem", borderBottom: "1px solid var(--border-color)" }}>
-          <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1rem", fontWeight: 600, color: "var(--text-primary)" }}>{t("pt.doc.uploadedDocs")}</h3>
-        </div>
-        {DOCUMENTS.map((doc, i) => (
-          <div key={doc.id} style={{ padding: "1rem 1.5rem", borderBottom: i < DOCUMENTS.length - 1 ? "1px solid var(--border-color)" : "none", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "1rem" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
-              <div style={{ width: 40, height: 40, borderRadius: "10px", background: "var(--parchment)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <Icon name="file" size={18} color="var(--forest)" />
+
+          <form onSubmit={handleSaveToPatientHistory}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem", marginBottom: "1rem" }}>
+              <div>
+                <label style={{ display: "block", fontSize: "0.72rem", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "0.35rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                  {t("pt.doc.docType")}
+                </label>
+                <select
+                  value={docType}
+                  onChange={e => setDocType(e.target.value)}
+                  style={{ width: "100%", padding: "0.65rem 0.9rem", border: "1.5px solid var(--border-color)", borderRadius: "10px", fontSize: "0.875rem", background: "#fff", color: "var(--text-primary)" }}
+                >
+                  <option value="Prescription">Prescription</option>
+                  <option value="Lab Report">Lab Report</option>
+                  <option value="Medical Report">Medical Report</option>
+                  <option value="Discharge Summary">Discharge Summary</option>
+                  <option value="AB Report">AB Report</option>
+                  <option value="Diagnostic Scan">Diagnostic Scan</option>
+                  <option value="Clinical Summary">Clinical Summary</option>
+                  <option value="Other">Other</option>
+                </select>
               </div>
               <div>
-                <div style={{ fontWeight: 600, fontSize: "0.875rem", color: "var(--text-primary)" }}>{doc.name}</div>
-                <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>{doc.id} · {doc.date} · {doc.size}</div>
+                <label style={{ display: "block", fontSize: "0.72rem", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "0.35rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                  {t("pt.doc.docName")}
+                </label>
+                <input
+                  value={docName}
+                  onChange={e => setDocName(e.target.value)}
+                  style={{ width: "100%", padding: "0.65rem 0.9rem", border: "1.5px solid var(--border-color)", borderRadius: "10px", fontSize: "0.875rem", background: "#fff", color: "var(--text-primary)" }}
+                  placeholder="e.g. Blood Report Mar 2024"
+                />
               </div>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
-              <Badge label={doc.status} color="green" />
+
+            {/* Hidden native input */}
+            <input
+              id="patient-doc-file-input"
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,application/pdf,.png,.jpg,.jpeg,.webp,.svg,.doc,.docx"
+              onChange={e => {
+                const file = e.target.files?.[0];
+                if (file) handleFile(file);
+                e.target.value = "";
+              }}
+              style={{
+                position: "absolute",
+                width: "1px",
+                height: "1px",
+                padding: 0,
+                margin: "-1px",
+                overflow: "hidden",
+                clip: "rect(0, 0, 0, 0)",
+                border: 0,
+                opacity: 0,
+              }}
+            />
+
+            {/* Drop Zone / Selected File Preview */}
+            {!selectedFile ? (
+              <label
+                htmlFor="patient-doc-file-input"
+                onDragEnter={handleDragEnter}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                style={{
+                  display: "block",
+                  border: isDragging ? "2.5px dashed var(--forest)" : "2px dashed var(--border-color)",
+                  borderRadius: "12px",
+                  padding: "2rem",
+                  textAlign: "center",
+                  cursor: "pointer",
+                  background: isDragging ? "#E8F5E3" : "var(--parchment)",
+                  transition: "all 0.2s",
+                }}
+              >
+                <div style={{ width: 48, height: 48, borderRadius: "50%", background: "#fff", margin: "0 auto 0.6rem", display: "flex", alignItems: "center", justifyContent: "center", border: "1px solid var(--border-color)" }}>
+                  <Icon name="upload" size={24} color="var(--forest)" />
+                </div>
+                <p style={{ color: "var(--text-primary)", fontSize: "0.9rem", fontWeight: 600, marginBottom: "0.25rem" }}>
+                  {isDragging ? "Drop your file here" : t("common.dropFile")}
+                </p>
+                <p style={{ color: "var(--text-muted)", fontSize: "0.75rem", marginBottom: "0.75rem" }}>
+                  {t("common.fileHint")}
+                </p>
+                <span className="btn-outline" style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", padding: "0.35rem 0.85rem", fontSize: "0.78rem", background: "#fff", pointerEvents: "none" }}>
+                  <Icon name="plus" size={13} color="var(--forest)" /> Browse from Device
+                </span>
+              </label>
+            ) : (
+              <div style={{ border: "1px solid var(--border-color)", borderRadius: "12px", padding: "1rem", background: "var(--parchment)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "1rem" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
+                  {filePreviewUrl ? (
+                    <img src={filePreviewUrl} alt="Preview" style={{ width: 48, height: 48, borderRadius: "8px", objectFit: "cover", border: "1px solid #ddd" }} />
+                  ) : (
+                    <div style={{ width: 48, height: 48, borderRadius: "8px", background: "#fff", display: "flex", alignItems: "center", justifyContent: "center", border: "1px solid var(--border-color)" }}>
+                      <Icon name="file" size={24} color="var(--forest)" />
+                    </div>
+                  )}
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "0.88rem", color: "var(--text-primary)" }}>{selectedFile.name}</div>
+                    <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>{formatFileSize(selectedFile.size)} · Ready for OCR</div>
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <label htmlFor="patient-doc-file-input" className="btn-outline" style={{ padding: "0.3rem 0.65rem", fontSize: "0.75rem", cursor: "pointer" }}>
+                    Change
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedFile(null);
+                      setFilePreviewUrl(null);
+                      setExtractedText("");
+                      setOcrError(null);
+                    }}
+                    style={{ background: "#FEE2E2", color: "#DC2626", border: "1px solid #FCA5A5", borderRadius: "6px", padding: "0.3rem 0.65rem", fontSize: "0.75rem", cursor: "pointer", fontWeight: 600 }}
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Extract Text Button & OCR Progress */}
+            {selectedFile && (
+              <div style={{ marginTop: "1rem" }}>
+                <div style={{ display: "flex", gap: "0.75rem", alignItems: "center", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    onClick={handleExtractText}
+                    disabled={isExtracting}
+                    className="btn-primary"
+                    style={{
+                      fontSize: "0.85rem",
+                      background: "var(--forest)",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "0.45rem",
+                      opacity: isExtracting ? 0.7 : 1,
+                    }}
+                  >
+                    <Icon name="search" size={14} color="var(--cream)" />
+                    {isExtracting ? (ocrProgress || "Extracting text...") : "Extract Text"}
+                  </button>
+
+                  {isExtracting && (
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.8rem", color: "var(--forest)" }}>
+                      <div style={{ width: 14, height: 14, border: "2px solid #ccc", borderTopColor: "var(--forest)", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
+                      <span>{ocrProgress}</span>
+                    </div>
+                  )}
+                </div>
+
+                {ocrError && (
+                  <div style={{ background: "#FEF2F2", border: "1px solid #FCA5A5", color: "#B91C1C", borderRadius: "8px", padding: "0.6rem 0.85rem", fontSize: "0.78rem", marginTop: "0.75rem" }}>
+                    {ocrError}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Extracted Text (Editable Textarea) */}
+            {extractedText && (
+              <div style={{ marginTop: "1.25rem", background: "#fff", border: "1.5px solid var(--border-color)", borderRadius: "10px", padding: "1rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem" }}>
+                  <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "var(--forest)", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                    Extracted Text
+                  </label>
+                  <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>
+                    Readable & Editable before saving
+                  </span>
+                </div>
+                <textarea
+                  value={extractedText}
+                  onChange={e => setExtractedText(e.target.value)}
+                  rows={8}
+                  placeholder="Extracted text from document will appear here..."
+                  style={{
+                    width: "100%",
+                    padding: "0.75rem 0.9rem",
+                    border: "1px solid var(--border-color)",
+                    borderRadius: "8px",
+                    fontSize: "0.85rem",
+                    fontFamily: "'Inter', sans-serif",
+                    lineHeight: 1.6,
+                    color: "var(--text-primary)",
+                    background: "var(--parchment)",
+                    resize: "vertical",
+                  }}
+                />
+              </div>
+            )}
+
+            {formError && (
+              <div style={{ background: "#FEF2F2", border: "1px solid #FCA5A5", color: "#B91C1C", borderRadius: "8px", padding: "0.6rem 0.85rem", fontSize: "0.78rem", marginTop: "0.85rem" }}>
+                {formError}
+              </div>
+            )}
+
+            <div style={{ display: "flex", gap: "1rem", marginTop: "1.25rem" }}>
+              <button
+                type="submit"
+                disabled={isSaving || !selectedFile || !extractedText.trim()}
+                className="btn-primary"
+                style={{
+                  fontSize: "0.85rem",
+                  opacity: isSaving || !selectedFile || !extractedText.trim() ? 0.6 : 1,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "0.45rem",
+                }}
+              >
+                <Icon name="check" size={14} color="var(--cream)" />
+                {isSaving ? "Saving to Patient History…" : "Save to Patient History"}
+              </button>
+              <button
+                type="button"
+                className="btn-outline"
+                style={{ fontSize: "0.85rem" }}
+                onClick={() => {
+                  setUploading(false);
+                  setSelectedFile(null);
+                  setFilePreviewUrl(null);
+                  setExtractedText("");
+                  setFormError(null);
+                  setOcrError(null);
+                }}
+              >
+                {t("common.cancel")}
+              </button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      <Card>
+        <div style={{ padding: "1.25rem 1.5rem", borderBottom: "1px solid var(--border-color)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1rem", fontWeight: 600, color: "var(--text-primary)" }}>
+            {t("pt.doc.uploadedDocs")} ({docList.length})
+          </h3>
+          <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>
+            Encrypted & linked to ABHA ID 43-1234-5678-9012
+          </span>
+        </div>
+        {docList.map((doc, i) => (
+          <div key={doc.id} style={{ padding: "1rem 1.5rem", borderBottom: i < docList.length - 1 ? "1px solid var(--border-color)" : "none", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "1rem", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flex: 1, minWidth: 260 }}>
+              {doc.previewUrl && !doc.name.toLowerCase().endsWith(".pdf") && doc.fileType !== "application/pdf" ? (
+                <img
+                  src={doc.previewUrl}
+                  alt="thumbnail"
+                  style={{ width: 42, height: 42, borderRadius: "8px", objectFit: "cover", border: "1px solid #ddd", cursor: "pointer", flexShrink: 0 }}
+                  onClick={() => setPreviewModalDoc(doc)}
+                />
+              ) : (
+                <div
+                  style={{
+                    width: 42,
+                    height: 42,
+                    borderRadius: "10px",
+                    background: doc.name.toLowerCase().endsWith(".pdf") || doc.fileType === "application/pdf" ? "rgba(220, 38, 38, 0.1)" : "var(--parchment)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: (doc.previewUrl || doc.extractedText) ? "pointer" : "default",
+                    flexShrink: 0,
+                  }}
+                  onClick={() => (doc.previewUrl || doc.extractedText) && setPreviewModalDoc(doc)}
+                  title={doc.previewUrl || doc.extractedText ? "Click to view document text" : undefined}
+                >
+                  <Icon name="file" size={20} color={doc.name.toLowerCase().endsWith(".pdf") || doc.fileType === "application/pdf" ? "#DC2626" : "var(--forest)"} />
+                </div>
+              )}
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontWeight: 600, fontSize: "0.875rem", color: "var(--text-primary)", display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <span>{doc.name}</span>
+                </div>
+                <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>
+                  {doc.id} · {doc.date} {doc.size ? `· ${doc.size}` : ""}
+                </div>
+                {doc.extractedText && (
+                  <div style={{ fontSize: "0.74rem", color: "var(--text-secondary)", marginTop: "0.25rem", maxWidth: "480px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <span style={{ fontWeight: 600, color: "var(--forest)" }}>Extracted Text: </span>
+                    {doc.extractedText.slice(0, 85)}…
+                  </div>
+                )}
+              </div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexShrink: 0 }}>
+              <Badge label={doc.status} color={doc.status === "Approved" ? "green" : doc.status === "Saved in Cloud" ? "sage" : "gold"} />
               <Badge label={doc.type} color="bark" />
-              <button style={{ background: "none", border: "none", cursor: "pointer" }}><Icon name="download" size={17} color="var(--forest)" /></button>
+
+              {/* View Extracted Text / View Document */}
+              {(doc.extractedText || doc.previewUrl) && (
+                <button
+                  type="button"
+                  onClick={() => setPreviewModalDoc(doc)}
+                  className="btn-outline"
+                  style={{ padding: "0.3rem 0.65rem", fontSize: "0.75rem", display: "flex", alignItems: "center", gap: "0.35rem" }}
+                  title="View document content"
+                >
+                  <Icon name="search" size={13} color="var(--forest)" />
+                  {doc.extractedText ? "View Extracted Text" : "View"}
+                </button>
+              )}
+
+              {/* Only show download if a local file exists or an explicit cloud storage URL exists */}
+              {(doc.file || doc.storageUrl) && (
+                <button
+                  type="button"
+                  onClick={() => handleDownload(doc)}
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: "0.25rem" }}
+                  title="Download document"
+                >
+                  <Icon name="download" size={17} color="var(--forest)" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => handleDelete(doc.id)}
+                style={{ background: "none", border: "none", cursor: "pointer", color: "#EF4444", padding: "0.25rem" }}
+                title="Delete document"
+              >
+                <Icon name="close" size={16} color="#EF4444" />
+              </button>
             </div>
           </div>
         ))}
       </Card>
+
+      {/* Document Inspection & Extracted Text Modal */}
+      {previewModalDoc && (
+        <div
+          className="modal-overlay"
+          onClick={() => {
+            setPreviewModalDoc(null);
+            setCopiedText(false);
+          }}
+          style={{ zIndex: 9999 }}
+        >
+          <div
+            className="modal-content"
+            onClick={e => e.stopPropagation()}
+            style={{ maxWidth: 800, width: "95%", padding: 0, overflow: "hidden", maxHeight: "90vh", display: "flex", flexDirection: "column" }}
+          >
+            <div style={{ padding: "0.85rem 1.25rem", borderBottom: "1px solid var(--border-color)", display: "flex", justifyContent: "space-between", alignItems: "center", background: "#fff" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                <span style={{ fontWeight: 600, fontSize: "0.95rem", color: "var(--text-primary)" }}>{previewModalDoc.name}</span>
+                <Badge label={previewModalDoc.type} color="bark" />
+                <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>{previewModalDoc.date}</span>
+                {typeof previewModalDoc.confidence === "number" && (
+                  <span style={{ fontSize: "0.7rem", fontWeight: 600, padding: "0.15rem 0.45rem", borderRadius: "6px", background: "#E8F5E3", color: "var(--forest)", border: "1px solid var(--sage)" }}>
+                    {previewModalDoc.confidence}% OCR
+                  </span>
+                )}
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+                {previewModalDoc.previewUrl && (
+                  <a
+                    href={previewModalDoc.previewUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn-outline"
+                    style={{ fontSize: "0.74rem", padding: "0.25rem 0.65rem", textDecoration: "none", display: "flex", alignItems: "center", gap: "0.3rem" }}
+                  >
+                    Open Original ↗
+                  </a>
+                )}
+                <button
+                  onClick={() => {
+                    setPreviewModalDoc(null);
+                    setCopiedText(false);
+                  }}
+                  style={{ background: "none", border: "none", cursor: "pointer", fontSize: "1.2rem", padding: "0.2rem", color: "#666" }}
+                  aria-label="Close modal"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            <div style={{ overflowY: "auto", padding: "1.25rem", background: "var(--parchment)", display: "flex", flexDirection: "column", gap: "1rem" }}>
+              {/* Optional Visual File Preview (if present) */}
+              {previewModalDoc.previewUrl && (
+                previewModalDoc.fileType === "application/pdf" || previewModalDoc.name.toLowerCase().endsWith(".pdf") ? (
+                  <div style={{ height: "400px", border: "1px solid var(--border-color)", borderRadius: "8px", overflow: "hidden", background: "#fff" }}>
+                    <iframe
+                      src={previewModalDoc.previewUrl}
+                      title={previewModalDoc.name}
+                      style={{ width: "100%", height: "100%", border: "none" }}
+                    />
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", justifyContent: "center", alignItems: "center", background: "#fff", border: "1px solid var(--border-color)", borderRadius: "8px", padding: "0.75rem" }}>
+                    <img
+                      src={previewModalDoc.previewUrl}
+                      alt={previewModalDoc.name}
+                      style={{ maxWidth: "100%", maxHeight: "45vh", objectFit: "contain", borderRadius: "4px" }}
+                    />
+                  </div>
+                )
+              )}
+
+              {/* Extracted Text Section */}
+              {previewModalDoc.extractedText ? (
+                <div style={{ background: "#fff", border: "1px solid var(--border-color)", borderRadius: "10px", padding: "1.25rem", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem", borderBottom: "1px solid var(--border-color)", paddingBottom: "0.5rem" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                      <Icon name="file" size={15} color="var(--forest)" />
+                      <span style={{ fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--forest)", fontWeight: 700 }}>
+                        Extracted Medical Text Content
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (previewModalDoc.extractedText) {
+                          navigator.clipboard.writeText(previewModalDoc.extractedText);
+                          setCopiedText(true);
+                          setTimeout(() => setCopiedText(false), 2000);
+                        }
+                      }}
+                      className="btn-outline"
+                      style={{ fontSize: "0.72rem", padding: "0.25rem 0.6rem", display: "flex", alignItems: "center", gap: "0.3rem" }}
+                    >
+                      <Icon name="check" size={12} color={copiedText ? "var(--forest)" : "var(--text-muted)"} />
+                      {copiedText ? "Copied!" : "Copy Text"}
+                    </button>
+                  </div>
+                  <pre style={{ margin: 0, fontSize: "0.85rem", color: "var(--text-primary)", whiteSpace: "pre-wrap", fontFamily: "'Inter', sans-serif", lineHeight: 1.6, maxHeight: "50vh", overflowY: "auto" }}>
+                    {previewModalDoc.extractedText}
+                  </pre>
+                </div>
+              ) : !previewModalDoc.previewUrl && (
+                <div style={{ padding: "2.5rem 1.5rem", textAlign: "center", color: "var(--text-muted)", fontSize: "0.85rem", background: "#fff", borderRadius: "10px", border: "1px solid var(--border-color)" }}>
+                  No extracted text or file preview available for this historical record.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
