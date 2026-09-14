@@ -73,16 +73,22 @@ export async function getPatientTimeline(
 ): Promise<TimelineEvent[]> {
   const q = query(
     timelineCollection,
-    where("patientId", "==", patientId),
-    orderBy("eventDate", "desc")
+    where("patientId", "==", patientId)
   );
 
   const snapshot = await getDocs(q);
 
-  return snapshot.docs.map((document) => ({
+  const list = snapshot.docs.map((document) => ({
     id: document.id,
     ...document.data(),
   })) as TimelineEvent[];
+
+  // Sort newest first in JavaScript to avoid requiring a Firestore composite index
+  list.sort((a, b) =>
+    (b.eventDate || "").localeCompare(a.eventDate || "")
+  );
+
+  return list;
 }
 
 /**

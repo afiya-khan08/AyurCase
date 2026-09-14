@@ -40,6 +40,18 @@ export interface MedicalRecord {
   diagnosis?: string;
   notes?: string;
 
+  prakriti?: string;
+  vikriti?: string;
+  agni?: string;
+  srotas?: string;
+  samprapti?: string;
+  treatment?: string;
+  pathya?: string;
+  apathya?: string;
+  followup?: string;
+  status?: string;
+  clinicalNotes?: string;
+
   visitDate: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -82,7 +94,7 @@ function mapMedicalCase(
               .filter(Boolean)
           : [],
 
-    medicalHistory: data.medicalHistory || "",
+    medicalHistory: data.medicalHistory || data.pastHistory || "",
     surgicalHistory: data.surgicalHistory || "",
 
     allergies:
@@ -106,7 +118,19 @@ function mapMedicalCase(
           : [],
 
     diagnosis: data.diagnosis || "",
-    notes: data.notes || "",
+    notes: data.notes || data.clinicalNotes || "",
+
+    prakriti: data.prakriti || "",
+    vikriti: data.vikriti || "",
+    agni: data.agni || "",
+    srotas: data.srotas || "",
+    samprapti: data.samprapti || "",
+    treatment: data.treatment || "",
+    pathya: data.pathya || "",
+    apathya: data.apathya || "",
+    followup: data.followup || "",
+    status: data.status || "ongoing",
+    clinicalNotes: data.clinicalNotes || "",
 
     visitDate:
       data.visitDate ||

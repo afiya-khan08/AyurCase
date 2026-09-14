@@ -3,6 +3,13 @@ import PortalLayout from "../../components/shared/PortalLayout";
 import Icon from "../../components/shared/Icon";
 import { collection, getDocs, getDoc, addDoc, updateDoc, doc, orderBy, query, where, serverTimestamp } from "firebase/firestore";
 import { auth, db } from "../../firebase";
+import {
+  getPatientPrescriptions,
+  createPrescription,
+  type Prescription,
+} from "../../services/prescriptions";
+import { getPatientMedicalRecords } from "../../services/medicalRecords";
+import { getPatientAppointments } from "../../services/appointments";
 
 type Section = "dashboard" | "patients" | "patient-cases" | "new-case" | "appointments" | "voice" | "reports" | "notifications" | "settings";
 interface Props { onLogout: () => void }
@@ -115,54 +122,50 @@ async function getDoctorProfile() {
   return snap.exists() ? { uid: user.uid, ...snap.data() } : null;
 }
 
-async function loadDoctorAppointments(doctorName: string): Promise<FirestoreAppointment[]> {
-  const user = auth.currentUser;
-  if (!user) return [];
+async function loadDoctorAppointments(
+  doctorName: string
+): Promise<FirestoreAppointment[]> {
   const results = new Map<string, FirestoreAppointment>();
-  const queries = [
-    query(collection(db, "appointments"), where("doctorId", "==", user.uid)),
-    query(collection(db, "appointments"), where("doctorName", "==", doctorName)),
-    query(collection(db, "appointments"), where("doctor", "==", doctorName)),
+
+  const cleanDoctorName = doctorName
+    .replace(/^Dr\.\s*/i, "")
+    .trim();
+
+  const namesToCheck = [
+    doctorName,
+    cleanDoctorName,
+    `Dr. ${cleanDoctorName}`,
   ];
-  for (const q of queries) {
+
+  for (const name of namesToCheck) {
     try {
+      const q = query(
+        collection(db, "appointments"),
+        where("doctorName", "==", name)
+      );
+
       const snap = await getDocs(q);
-      snap.docs.forEach(d => results.set(d.id, { id: d.id, ...d.data() } as FirestoreAppointment));
+
+      snap.docs.forEach((d) => {
+        const data = d.data();
+
+        results.set(d.id, {
+          id: d.id,
+          ...data,
+          date: data.appointmentDate,
+          time: data.appointmentTime,
+        } as FirestoreAppointment);
+      });
     } catch (error) {
       console.warn("Appointment query skipped:", error);
     }
   }
-  return Array.from(results.values()).sort((a, b) => `${a.date || ""} ${a.time || ""}`.localeCompare(`${b.date || ""} ${b.time || ""}`));
-}
 
-async function loadDoctorPatients(): Promise<DoctorPatient[]> {
-  const patients: DoctorPatient[] = [];
-  const seen = new Set<string>();
-  try {
-    const snap = await getDocs(query(collection(db, "users"), where("role", "==", "patient")));
-    snap.docs.forEach(d => {
-      const x = d.data();
-      const p: DoctorPatient = {
-        id: String(x.patientId || x.ayuId || x.ayuID || d.id),
-        uid: d.id,
-        name: String(x.fullName || x.name || "Patient"),
-        age: String(x.age || "—"),
-        gender: String(x.gender || "—"),
-        bloodGroup: String(x.bloodGroup || x.blood || "—"),
-        phone: String(x.phone || "—"),
-        email: String(x.email || ""),
-        dosha: String(x.prakriti || x.dosha || "Not recorded"),
-        status: String(x.status || "Active"),
-        lastVisit: String(x.lastVisit || "—"),
-        abha: String(x.abha || x.abhaId || x.abhaID || "—"),
-        issue: String(x.issue || x.chiefComplaint || "No complaint recorded"),
-      };
-      if (!seen.has(p.uid)) { seen.add(p.uid); patients.push(p); }
-    });
-  } catch (error) {
-    console.error("Unable to load patients:", error);
-  }
-  return patients;
+  return Array.from(results.values()).sort((a, b) =>
+    `${a.date || ""} ${a.time || ""}`.localeCompare(
+      `${b.date || ""} ${b.time || ""}`
+    )
+  );
 }
 
 async function loadDoctorCases(): Promise<FirestoreCase[]> {
@@ -182,6 +185,50 @@ async function loadDoctorCases(): Promise<FirestoreCase[]> {
     }
   }
   return Array.from(results.values()).sort((a, b) => dateTimeLabel(b.createdAt).localeCompare(dateTimeLabel(a.createdAt)));
+}
+async function loadDoctorPatients(): Promise<DoctorPatient[]> {
+  const patients: DoctorPatient[] = [];
+  const seen = new Set<string>();
+
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, "users"),
+        where("role", "==", "patient")
+      )
+    );
+
+    snap.docs.forEach((d) => {
+      const x = d.data();
+
+      const p: DoctorPatient = {
+        id: String(x.patientId || x.ayuId || x.ayuID || d.id),
+        uid: d.id,
+        name: String(x.fullName || x.name || "Patient"),
+        age: String(x.age || "—"),
+        gender: String(x.gender || "—"),
+        bloodGroup: String(x.bloodGroup || x.blood || "—"),
+        phone: String(x.phone || "—"),
+        email: String(x.email || ""),
+        dosha: String(x.prakriti || x.dosha || "Not recorded"),
+        status: String(x.status || "Active"),
+        lastVisit: String(x.lastVisit || "—"),
+        abha: String(x.abha || x.abhaId || x.abhaID || "—"),
+        issue: String(
+          x.issue || x.chiefComplaint || "No complaint recorded"
+        ),
+      };
+
+      if (!seen.has(p.uid)) {
+        seen.add(p.uid);
+        patients.push(p);
+      }
+    });
+  } catch (error) {
+    console.error("Unable to load patients:", error);
+  }
+
+  return patients;
 }
 
 /* ─── Dashboard ─── */
@@ -272,8 +319,49 @@ function NewCase({ doctorName, doctorSub }: { doctorName: string; doctorSub: str
 
 /* ─── Appointments ─── */
 function DoctorAppointments({ doctorName }: { doctorName: string }) {
-  const [view,setView]=useState<"list"|"week">("list"); const [appointments,setAppointments]=useState<FirestoreAppointment[]>([]); const [loading,setLoading]=useState(true);
-  const load=async()=>{setLoading(true);try{setAppointments(await loadDoctorAppointments(doctorName))}finally{setLoading(false)}}; useEffect(()=>{load()},[doctorName]);
+  const [view, setView] = useState<"list" | "week">("list");
+const [appointments, setAppointments] = useState<any[]>([]);
+const [loading, setLoading] = useState(true);
+
+const load = async () => {
+  setLoading(true);
+
+  try {
+    const q = query(
+      collection(db, "appointments"),
+      where("doctorName", "==", doctorName.replace(/^Dr\.\s*/, ""))
+    );
+
+    const snapshot = await getDocs(q);
+
+    const data = snapshot.docs.map((d) => {
+      const x = d.data();
+
+      return {
+        id: d.id,
+        patientName: x.patientName,
+        patientId: x.patientId,
+        date: x.appointmentDate,
+        time: x.appointmentTime,
+        status:
+          String(x.status || "scheduled").charAt(0).toUpperCase() +
+          String(x.status || "scheduled").slice(1),
+        type: "Consultation",
+      };
+    });
+
+    setAppointments(data);
+  } catch (error) {
+    console.error("Doctor appointments error:", error);
+    setAppointments([]);
+  } finally {
+    setLoading(false);
+  }
+};
+
+useEffect(() => {
+  load();
+}, [doctorName]);
   const updateStatus=async(id:string,status:string)=>{try{await updateDoc(doc(db,"appointments",id),{status,updatedAt:serverTimestamp()});setAppointments(a=>a.map(x=>x.id===id?{...x,status}:x))}catch(e){console.error(e);alert("Unable to update appointment.")}};
   return <div style={{padding:"2.5rem"}}><SectionHeader title="Appointments" sub="OPD Clinical Calendar" action={<div style={{display:"flex",gap:".4rem"}}><button className="btn-outline" onClick={load}>Refresh</button>{(["list","week"] as const).map(v=><button key={v} onClick={()=>setView(v)} className={view===v?"btn-primary":"btn-outline"}>{v==="list"?"List":"Week View"}</button>)}</div>}/>{loading?<Card style={{padding:"2rem",textAlign:"center"}}>Loading appointments...</Card>:view==="list"?<Card>{appointments.length===0?<div style={{padding:"2rem",textAlign:"center",color:"var(--text-muted)"}}>No appointments assigned to this doctor.</div>:appointments.map(apt=><div key={apt.id} style={{display:"flex",alignItems:"center",gap:"1.25rem",padding:"1.1rem 1.5rem",borderBottom:"1px solid var(--border-color)"}}><div style={{background:"var(--parchment)",borderRadius:10,padding:".5rem .9rem",textAlign:"center",minWidth:80}}><div style={{fontWeight:700,color:"var(--forest)"}}>{apt.time||"—"}</div><div style={{fontSize:".65rem",color:"var(--text-muted)"}}>{apt.date||"—"}</div></div><div style={{flex:1}}><div style={{fontFamily:"'Lora', serif",fontWeight:600}}>{apt.patientName||"Patient"}</div><div style={{fontSize:".75rem",color:"var(--text-muted)"}}>{apt.patientId||apt.patientUid||""} · {apt.type||"Consultation"}</div></div><Badge label={apt.status||"Scheduled"} color="sage"/><button className="btn-outline" onClick={()=>updateStatus(apt.id,"Completed")}>Complete</button><button className="btn-outline" onClick={()=>updateStatus(apt.id,"Cancelled")}>Cancel</button></div>)}</Card>:<Card style={{padding:"1.5rem"}}><h3 style={{fontFamily:"'Lora', serif",marginBottom:"1rem"}}>Weekly appointments</h3>{appointments.map(a=><div key={a.id} style={{padding:".75rem",borderBottom:"1px solid var(--border-color)"}}><strong>{a.date||"—"}</strong> · {a.time||"—"} · {a.patientName||"Patient"} · {a.status||"Scheduled"}</div>)}{appointments.length===0&&<div style={{color:"var(--text-muted)"}}>No appointments.</div>}</Card>}</div>;
 }
@@ -352,7 +440,7 @@ export default function DoctorPortal({ onLogout }: Props) {
 
   return (
     <PortalLayout
-      userLabel="Dr. Priya Sharma"
+      userLabel={doctorName}
       userSub="BAMS, MD Ayurveda · AIIA"
       userInitials="PS"
       navItems={[

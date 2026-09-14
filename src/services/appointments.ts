@@ -12,7 +12,7 @@ import {
   Timestamp,
 } from "firebase/firestore";
 
-import { db } from "../firebase.ts";
+import { db } from "../firebase";
 
 export interface Appointment {
   id?: string;
@@ -67,16 +67,92 @@ export async function getPatientAppointments(
 ): Promise<Appointment[]> {
   const q = query(
     appointmentsCollection,
-    where("patientId", "==", patientId),
-    orderBy("appointmentDate", "desc")
+    where("patientId", "==", patientId)
   );
 
   const snapshot = await getDocs(q);
 
-  return snapshot.docs.map((document) => ({
+  const appointments = snapshot.docs.map((document) => ({
     id: document.id,
     ...document.data(),
   })) as Appointment[];
+
+  // Sort newest first in JavaScript to avoid requiring a Firestore composite index
+  appointments.sort((a, b) =>
+    (b.appointmentDate || "").localeCompare(a.appointmentDate || "")
+  );
+
+  return appointments;
+}
+
+/**
+ * GET all appointments for a doctor by doctorId (and doctorName for legacy records)
+ */
+export async function getDoctorAppointments(
+  doctorId: string,
+  doctorName?: string
+): Promise<Appointment[]> {
+  const results = new Map<string, Appointment>();
+
+  // 1. Query by doctorId (reliable UID relationship)
+  if (doctorId) {
+    try {
+      const qById = query(
+        appointmentsCollection,
+        where("doctorId", "==", doctorId)
+      );
+      const snap = await getDocs(qById);
+      snap.docs.forEach((d) => {
+        results.set(d.id, {
+          id: d.id,
+          ...d.data(),
+        } as Appointment);
+      });
+    } catch (e) {
+      console.warn("Doctor ID appointment query error:", e);
+    }
+  }
+
+  // 2. Query by doctorName variations for legacy records
+  if (doctorName) {
+    const cleanDoctorName = doctorName.replace(/^Dr\.\s*/i, "").trim();
+    const namesToCheck = [
+      doctorName,
+      cleanDoctorName,
+      `Dr. ${cleanDoctorName}`,
+    ];
+
+    for (const name of namesToCheck) {
+      if (!name) continue;
+      try {
+        const qByName = query(
+          appointmentsCollection,
+          where("doctorName", "==", name)
+        );
+        const snap = await getDocs(qByName);
+        snap.docs.forEach((d) => {
+          if (!results.has(d.id)) {
+            results.set(d.id, {
+              id: d.id,
+              ...d.data(),
+            } as Appointment);
+          }
+        });
+      } catch (e) {
+        console.warn("Doctor name appointment query error:", e);
+      }
+    }
+  }
+
+  const list = Array.from(results.values());
+  // Sort chronologically
+  list.sort((a, b) =>
+    `${b.appointmentDate || ""} ${b.appointmentTime || ""}`.localeCompare(
+      `${a.appointmentDate || ""} ${a.appointmentTime || ""}`
+    )
+  );
+
+  return list;
 }
 
 /**

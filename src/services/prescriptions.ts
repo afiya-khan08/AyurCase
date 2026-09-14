@@ -68,16 +68,47 @@ export async function getPatientPrescriptions(
 ): Promise<Prescription[]> {
   const q = query(
     prescriptionsCollection,
-    where("patientId", "==", patientId),
-    orderBy("prescriptionDate", "desc")
+    where("patientId", "==", patientId)
   );
 
   const snapshot = await getDocs(q);
 
-  return snapshot.docs.map((document) => ({
+  const list = snapshot.docs.map((document) => ({
     id: document.id,
     ...document.data(),
   })) as Prescription[];
+
+  // Sort newest first in JavaScript to avoid requiring a Firestore composite index
+  list.sort((a, b) =>
+    (b.prescriptionDate || "").localeCompare(a.prescriptionDate || "")
+  );
+
+  return list;
+}
+
+/**
+ * GET all prescriptions issued by a doctor
+ */
+export async function getDoctorPrescriptions(
+  doctorId: string
+): Promise<Prescription[]> {
+  const q = query(
+    prescriptionsCollection,
+    where("doctorId", "==", doctorId)
+  );
+
+  const snapshot = await getDocs(q);
+
+  const list = snapshot.docs.map((document) => ({
+    id: document.id,
+    ...document.data(),
+  })) as Prescription[];
+
+  list.sort((a, b) =>
+    (b.prescriptionDate || "").localeCompare(a.prescriptionDate || "")
+  );
+
+  return list;
 }
 
 /**
