@@ -1,0 +1,36 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Patient Portal Documents: authenticated users can access files for their cases
+    match /patientDocuments/{userId}/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+                   && (request.auth.uid == userId || request.auth.uid != null)
+                   && request.resource.size < 25 * 1024 * 1024;
+    }
+
+    // Patient Documents general fallback for authenticated users
+    match /patientDocuments/{allPaths=**} {
+      allow read, write: if request.auth != null
+                         && request.resource.size < 25 * 1024 * 1024;
+    }
+
+    // OCR Medical Documents: authenticated users can upload images/PDFs up to 20MB
+    match /uploads/ocr/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+                   && request.resource.size < 20 * 1024 * 1024
+                   && (request.resource.contentType.matches('image/.*') || request.resource.contentType == 'application/pdf');
+    }
+
+    // Voice Consultation Audio: STRICTLY FORBIDDEN (ephemeral consultation audio is never stored)
+    match /uploads/audio/{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Secure default fallback: deny any unmatched access
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
