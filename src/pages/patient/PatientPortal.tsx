@@ -1,14 +1,64 @@
-import { useState, useRef, useEffect } from "react";
-import PortalLayout from "../../components/shared/PortalLayout";
-import Icon from "../../components/shared/Icon";
-import { useT } from "../../i18n";
-import { RECORDS, PRESCRIPTIONS, APPOINTMENTS, DOCUMENTS } from "../../data/sampleData";
+import { useEffect, useState, useRef } from "react";
 import { extractTextFromImage, sanitizeOcrText } from "../../services/ocrService";
-import { savePatientUploadedDocument, getPatientHistory, getActivePatientId } from "../../services/patientHistoryService";
+import {
+  savePatientUploadedDocument,
+  getPatientHistory,
+  getActivePatientId,
+} from "../../services/patientHistoryService";
 import { getOrCreateActiveCaseId } from "../../services/medicalCaseFirestoreService";
 
-type Section = "dashboard" | "appointments" | "records" | "prescriptions" | "documents" | "profile" | "settings";
+import { auth, db } from "../../firebase";
+import PortalLayout from "../../components/shared/PortalLayout";
+import Icon from "../../components/shared/Icon";
+import {
+  getPatientAppointments,
+  createAppointment,
+  updateAppointment,
+  cancelAppointment,
+} from "../../services/appointments";
+import { useT } from "../../i18n";
+import { RECORDS, PRESCRIPTIONS, APPOINTMENTS, DOCUMENTS } from "../../data/sampleData";
+import { getPatientMedicalRecords } from "../../services/medicalRecords";
+import { getPatientPrescriptions } from "../../services/prescriptions";
+import {
+  collection,
+  getDocs,
+  query,
+  where,
+} from "firebase/firestore";
 
+type Section =
+  | "dashboard"
+  | "appointments"
+  | "records"
+  | "prescriptions"
+  | "timeline"
+  | "documents"
+  | "profile"
+  | "settings";
+
+
+
+interface PatientRecordView {
+  id: string;
+  problem: string;
+  summary: string;
+  date: string;
+  doctor: string;
+  status: "ongoing" | "resolved";
+  started: string;
+  location: string;
+  dosha: string;
+  prakriti: string;
+  vikriti: string;
+  agni: string;
+  development: string;
+  symptoms: string[];
+  diagnosis: string;
+  treatment: string;
+  diet: string;
+  followup: string;
+}
 interface Props { onLogout: () => void }
 
 /* ── Print helper — injects content into current page, prints, then auto-cleans up.
@@ -42,7 +92,7 @@ function printHtml(title: string, body: string) {
   window.print();
 }
 
-function printRecord(rec: typeof RECORDS[0]) {
+function printRecord(rec: PatientRecordView) {
   const fields = [
     ["When it started", rec.started], ["Location / Area", rec.location],
     ["Dosha Assessment", rec.dosha], ["Prakriti", rec.prakriti],
@@ -117,63 +167,576 @@ const Badge = ({ label, color }: { label: string; color: string }) => (
 /* ─── Dashboard ─── */
 function Dashboard({ onGo }: { onGo: (s: Section) => void }) {
   const { t } = useT();
-  const upcoming = APPOINTMENTS.filter(a => a.patientId === "AYU-2026-00126" && a.status === "Scheduled");
-  const recent = RECORDS.slice(0, 2);
+
+  const [records, setRecords] = useState<any[]>([]);
+  const [appointments, setAppointments] = useState<any[]>([]);
+  const [loadingRecords, setLoadingRecords] = useState(true);
+  const [loadingAppointments, setLoadingAppointments] = useState(true);
+
+  const currentUser = auth.currentUser;
+
+  const patientId = currentUser?.uid || "";
+
+  const patientName =
+    currentUser?.displayName ||
+    currentUser?.email?.split("@")[0] ||
+    "Patient";
+
+  /* ─────────────────────────────────────────────
+     LOAD MEDICAL RECORDS FROM FIREBASE
+  ───────────────────────────────────────────── */
+  useEffect(() => {
+  const loadDashboardData = async () => {
+    const user = auth.currentUser;
+
+    if (!user) {
+      setRecords([]);
+      setAppointments([]);
+      setLoadingRecords(false);
+      setLoadingAppointments(false);
+      return;
+    }
+
+    try {
+      const firebaseRecords =
+        await getPatientMedicalRecords(user.uid);
+
+      setRecords(firebaseRecords || []);
+    } catch (error) {
+      console.error("Dashboard records error:", error);
+      setRecords([]);
+    } finally {
+      setLoadingRecords(false);
+    }
+
+    try {
+      const firebaseAppointments =
+        await getPatientAppointments(user.uid);
+
+      setAppointments(firebaseAppointments || []);
+    } catch (error) {
+      console.error("Dashboard appointments error:", error);
+      setAppointments([]);
+    } finally {
+      setLoadingAppointments(false);
+    }
+  };
+
+  loadDashboardData();
+
+  const refreshDashboard = () => {
+    loadDashboardData();
+  };
+
+  window.addEventListener(
+    "appointmentsUpdated",
+    refreshDashboard
+  );
+
+  return () => {
+    window.removeEventListener(
+      "appointmentsUpdated",
+      refreshDashboard
+    );
+  };
+}, []);
+
+  /* ─────────────────────────────────────────────
+     ONLY SCHEDULED APPOINTMENTS
+  ───────────────────────────────────────────── */
+  const upcomingAppointments = appointments.filter(
+  (appointment) =>
+    String(appointment.status || "").toLowerCase() === "scheduled"
+);
+
+  /* ─────────────────────────────────────────────
+     MOST RECENT MEDICAL RECORDS
+  ───────────────────────────────────────────── */
+  const recentRecords = records.slice(0, 3);
+
   return (
     <div style={{ padding: "2.5rem" }}>
-      <SectionHeader title="Welcome, Aarav Mehta" sub={t("pt.dash.sub")} />
-      {/* Stats */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "1rem", marginBottom: "2rem" }}>
-        {[
-          { label: t("pt.dash.healthRecords"), value: RECORDS.length, icon: "file", color: "var(--forest)", action: () => onGo("records") },
-          { label: t("pt.dash.upcomingAppts"), value: upcoming.length, icon: "calendar", color: "var(--gold)", action: () => onGo("appointments") },
-          { label: t("pt.dash.documentsOnFile"), value: DOCUMENTS.length, icon: "upload", color: "var(--bark)", action: () => onGo("documents") },
-        ].map(s => (
-          <div key={s.label} onClick={s.action} style={{ background: "#fff", border: "1px solid var(--border-color)", borderRadius: "14px", padding: "1.25rem", cursor: "pointer", transition: "all 0.2s" }} className="card-hover">
-            <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.5rem" }}>
-              <div style={{ width: 38, height: 38, borderRadius: "10px", background: "var(--parchment)", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <Icon name={s.icon} size={18} color={s.color} />
-              </div>
-              <div style={{ fontFamily: "'Lora', serif", fontSize: "1.6rem", fontWeight: 700, color: s.color }}>{s.value}</div>
+
+      {/* HEADER */}
+      <SectionHeader
+        title={`Welcome, ${patientName}`}
+        sub={t("pt.dash.sub")}
+      />
+
+      {/* ─────────────────────────────────────────
+          STAT CARDS
+      ───────────────────────────────────────── */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(3, 1fr)",
+          gap: "1rem",
+          marginBottom: "2rem",
+        }}
+      >
+
+        {/* HEALTH RECORDS */}
+        <div
+          onClick={() => onGo("records")}
+          style={{
+            background: "#fff",
+            border: "1px solid var(--border-color)",
+            borderRadius: "14px",
+            padding: "1.25rem",
+            cursor: "pointer",
+          }}
+          className="card-hover"
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "0.75rem",
+              marginBottom: "0.5rem",
+            }}
+          >
+            <div
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: "10px",
+                background: "var(--parchment)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Icon
+                name="file"
+                size={18}
+                color="var(--forest)"
+              />
             </div>
-            <div style={{ fontSize: "0.82rem", color: "var(--text-secondary)", fontWeight: 500 }}>{s.label}</div>
+
+            <div
+              style={{
+                fontFamily: "'Lora', serif",
+                fontSize: "1.6rem",
+                fontWeight: 700,
+                color: "var(--forest)",
+              }}
+            >
+              {loadingRecords ? "..." : records.length}
+            </div>
           </div>
-        ))}
+
+          <div
+            style={{
+              fontSize: "0.82rem",
+              color: "var(--text-secondary)",
+              fontWeight: 500,
+            }}
+          >
+            {t("pt.dash.healthRecords")}
+          </div>
+        </div>
+
+        {/* UPCOMING APPOINTMENTS */}
+        <div
+          onClick={() => onGo("appointments")}
+          style={{
+            background: "#fff",
+            border: "1px solid var(--border-color)",
+            borderRadius: "14px",
+            padding: "1.25rem",
+            cursor: "pointer",
+          }}
+          className="card-hover"
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "0.75rem",
+              marginBottom: "0.5rem",
+            }}
+          >
+            <div
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: "10px",
+                background: "var(--parchment)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Icon
+                name="calendar"
+                size={18}
+                color="var(--gold)"
+              />
+            </div>
+
+            <div
+              style={{
+                fontFamily: "'Lora', serif",
+                fontSize: "1.6rem",
+                fontWeight: 700,
+                color: "var(--gold)",
+              }}
+            >
+              {loadingAppointments
+                ? "..."
+                : upcomingAppointments.length}
+            </div>
+          </div>
+
+          <div
+            style={{
+              fontSize: "0.82rem",
+              color: "var(--text-secondary)",
+              fontWeight: 500,
+            }}
+          >
+            {t("pt.dash.upcomingAppts")}
+          </div>
+        </div>
+
+        {/* DOCUMENTS */}
+        <div
+          onClick={() => onGo("documents")}
+          style={{
+            background: "#fff",
+            border: "1px solid var(--border-color)",
+            borderRadius: "14px",
+            padding: "1.25rem",
+            cursor: "pointer",
+          }}
+          className="card-hover"
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "0.75rem",
+              marginBottom: "0.5rem",
+            }}
+          >
+            <div
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: "10px",
+                background: "var(--parchment)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Icon
+                name="upload"
+                size={18}
+                color="var(--bark)"
+              />
+            </div>
+
+            <div
+              style={{
+                fontFamily: "'Lora', serif",
+                fontSize: "1.6rem",
+                fontWeight: 700,
+                color: "var(--bark)",
+              }}
+            >
+              {DOCUMENTS.length}
+            </div>
+          </div>
+
+          <div
+            style={{
+              fontSize: "0.82rem",
+              color: "var(--text-secondary)",
+              fontWeight: 500,
+            }}
+          >
+            {t("pt.dash.documentsOnFile")}
+          </div>
+        </div>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1.5rem" }}>
+
+      {/* ─────────────────────────────────────────
+          RECENT RECORDS + UPCOMING APPOINTMENTS
+      ───────────────────────────────────────── */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "1fr 1fr",
+          gap: "1.5rem",
+        }}
+      >
+
+        {/* RECENT RECORDS */}
         <Card>
-          <div style={{ padding: "1.25rem 1.5rem", borderBottom: "1px solid var(--border-color)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1rem", fontWeight: 600, color: "var(--text-primary)" }}>{t("pt.dash.recentRecords")}</h3>
-            <button onClick={() => onGo("records")} style={{ background: "none", border: "none", cursor: "pointer", fontSize: "0.78rem", color: "var(--forest)", fontWeight: 600 }}>{t("common.viewAll")}</button>
+
+          <div
+            style={{
+              padding: "1.25rem 1.5rem",
+              borderBottom:
+                "1px solid var(--border-color)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+            }}
+          >
+            <h3
+              style={{
+                fontFamily: "'Lora', serif",
+                fontSize: "1rem",
+                fontWeight: 600,
+                color: "var(--text-primary)",
+              }}
+            >
+              {t("pt.dash.recentRecords")}
+            </h3>
+
+            <button
+              onClick={() => onGo("records")}
+              style={{
+                background: "none",
+                border: "none",
+                cursor: "pointer",
+                fontSize: "0.78rem",
+                color: "var(--forest)",
+                fontWeight: 600,
+              }}
+            >
+              {t("common.viewAll")}
+            </button>
           </div>
-          {recent.map(r => (
-            <div key={r.id} style={{ padding: "1rem 1.5rem", borderBottom: "1px solid var(--border-color)", display: "flex", gap: "0.75rem", alignItems: "flex-start" }}>
-              <div style={{ width: 8, height: 8, borderRadius: "50%", background: r.status === "ongoing" ? "var(--gold)" : "var(--sage)", marginTop: "0.3rem", flexShrink: 0 }} />
-              <div>
-                <div style={{ fontWeight: 600, fontSize: "0.875rem", color: "var(--text-primary)" }}>{r.problem}</div>
-                <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>{r.date} · {r.doctor}</div>
-              </div>
+
+          {loadingRecords && (
+            <div
+              style={{
+                padding: "2rem",
+                textAlign: "center",
+                color: "var(--text-muted)",
+                fontSize: "0.875rem",
+              }}
+            >
+              Loading medical records...
             </div>
-          ))}
-        </Card>
-        <Card>
-          <div style={{ padding: "1.25rem 1.5rem", borderBottom: "1px solid var(--border-color)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1rem", fontWeight: 600, color: "var(--text-primary)" }}>{t("pt.dash.upcomingSection")}</h3>
-            <button onClick={() => onGo("appointments")} style={{ background: "none", border: "none", cursor: "pointer", fontSize: "0.78rem", color: "var(--forest)", fontWeight: 600 }}>{t("pt.apt.bookOpd")}</button>
-          </div>
-          {upcoming.length === 0 && <div style={{ padding: "2rem", textAlign: "center", color: "var(--text-muted)", fontSize: "0.875rem" }}>{t("pt.dash.noAppts")}</div>}
-          {upcoming.map(a => (
-            <div key={a.id} style={{ padding: "1rem 1.5rem", borderBottom: "1px solid var(--border-color)" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: "0.875rem", color: "var(--text-primary)" }}>{a.type}</div>
-                  <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>{a.date} at {a.time}</div>
-                  <div style={{ fontSize: "0.75rem", color: "var(--text-secondary)", marginTop: "0.1rem" }}>{a.doctor}</div>
+          )}
+
+          {!loadingRecords &&
+            recentRecords.length === 0 && (
+              <div
+                style={{
+                  padding: "2rem",
+                  textAlign: "center",
+                  color: "var(--text-muted)",
+                  fontSize: "0.875rem",
+                }}
+              >
+                No medical records found.
+              </div>
+            )}
+
+          {!loadingRecords &&
+            recentRecords.map((record) => (
+              <div
+                key={
+                  record.recordId ||
+                  record.id ||
+                  `${record.patientId}-${record.visitDate}`
+                }
+                style={{
+                  padding: "1rem 1.5rem",
+                  borderBottom:
+                    "1px solid var(--border-color)",
+                  display: "flex",
+                  gap: "0.75rem",
+                  alignItems: "flex-start",
+                }}
+              >
+
+                <div
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: "50%",
+                    background: "var(--gold)",
+                    marginTop: "0.3rem",
+                    flexShrink: 0,
+                  }}
+                />
+
+                <div style={{ minWidth: 0 }}>
+
+                  <div
+                    style={{
+                      fontWeight: 600,
+                      fontSize: "0.875rem",
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    {record.title ||
+                      record.chiefComplaint ||
+                      "Medical Record"}
+                  </div>
+
+                  <div
+                    style={{
+                      fontSize: "0.75rem",
+                      color: "var(--text-muted)",
+                      marginTop: "0.15rem",
+                    }}
+                  >
+                    {record.visitDate || "Date not available"}
+                    {" · "}
+                    {record.doctorName || "Doctor"}
+                  </div>
+
+                  {record.chiefComplaint && (
+                    <div
+                      style={{
+                        fontSize: "0.75rem",
+                        color: "var(--text-secondary)",
+                        marginTop: "0.3rem",
+                      }}
+                    >
+                      {record.chiefComplaint}
+                    </div>
+                  )}
+
                 </div>
-                <Badge label="Scheduled" color="sage" />
               </div>
+            ))}
+        </Card>
+
+        {/* UPCOMING APPOINTMENTS */}
+        <Card>
+
+          <div
+            style={{
+              padding: "1.25rem 1.5rem",
+              borderBottom:
+                "1px solid var(--border-color)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+            }}
+          >
+            <h3
+              style={{
+                fontFamily: "'Lora', serif",
+                fontSize: "1rem",
+                fontWeight: 600,
+                color: "var(--text-primary)",
+              }}
+            >
+              {t("pt.dash.upcomingSection")}
+            </h3>
+
+            <button
+              onClick={() => onGo("appointments")}
+              style={{
+                background: "none",
+                border: "none",
+                cursor: "pointer",
+                fontSize: "0.78rem",
+                color: "var(--forest)",
+                fontWeight: 600,
+              }}
+            >
+              {t("pt.apt.bookOpd")}
+            </button>
+          </div>
+
+          {loadingAppointments && (
+            <div
+              style={{
+                padding: "2rem",
+                textAlign: "center",
+                color: "var(--text-muted)",
+                fontSize: "0.875rem",
+              }}
+            >
+              Loading appointments...
             </div>
-          ))}
+          )}
+
+          {!loadingAppointments &&
+            upcomingAppointments.length === 0 && (
+              <div
+                style={{
+                  padding: "2rem",
+                  textAlign: "center",
+                  color: "var(--text-muted)",
+                  fontSize: "0.875rem",
+                }}
+              >
+                No upcoming appointments
+              </div>
+            )}
+
+          {!loadingAppointments &&
+            upcomingAppointments.map((appointment) => (
+              <div
+                key={
+                  appointment.appointmentId ||
+                  appointment.id
+                }
+                style={{
+                  padding: "1rem 1.5rem",
+                  borderBottom:
+                    "1px solid var(--border-color)",
+                }}
+              >
+
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "flex-start",
+                    gap: "1rem",
+                  }}
+                >
+
+                  <div>
+
+                    <div
+                      style={{
+                        fontWeight: 600,
+                        fontSize: "0.875rem",
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      {appointment.doctorName ||
+                        "OPD Consultation"}
+                    </div>
+
+                    <div
+                      style={{
+                        fontSize: "0.75rem",
+                        color: "var(--text-muted)",
+                        marginTop: "0.15rem",
+                      }}
+                    >
+                      {appointment.appointmentDate ||
+                        "Date not available"}
+                      {" at "}
+                      {appointment.appointmentTime ||
+                        "Time not available"}
+                    </div>
+
+                  </div>
+
+                  <Badge
+                    label="Scheduled"
+                    color="sage"
+                  />
+
+                </div>
+
+              </div>
+            ))}
         </Card>
       </div>
     </div>
@@ -183,85 +746,462 @@ function Dashboard({ onGo }: { onGo: (s: Section) => void }) {
 /* ─── My Records ─── */
 function MyRecords() {
   const { t } = useT();
-  const [selected, setSelected] = useState<typeof RECORDS[0] | null>(null);
+
+  const [records, setRecords] = useState<PatientRecordView[]>([]);
+  const [selected, setSelected] = useState<PatientRecordView | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    async function loadRecords() {
+      try {
+        console.log("Firebase Auth User:", auth.currentUser);
+        console.log("Firebase Auth UID:", auth.currentUser?.uid);
+        const firebaseRecords = await getPatientMedicalRecords(auth.currentUser?.uid || "");
+        console.log("FIREBASE RECORDS:", firebaseRecords);
+        const formattedRecords: PatientRecordView[] = firebaseRecords.map(record => ({
+          id: record.recordId || record.id || "",
+          problem: record.title || "Ayurvedic Consultation",
+          summary: record.chiefComplaint || "",
+          date: record.visitDate,
+          doctor: record.doctorName || "Doctor",
+          status: (record.status === "resolved" || record.status === "completed") ? "resolved" : "ongoing",
+          started: record.visitDate || "Not specified",
+          location: "AyurCase Clinic",
+          dosha: record.vikriti || record.prakriti || "Not assessed",
+          prakriti: record.prakriti || "Not assessed",
+          vikriti: record.vikriti || "Not assessed",
+          agni: record.agni || "Not assessed",
+          development: record.medicalHistory || "Not specified",
+          symptoms: record.symptoms || [],
+          diagnosis: record.diagnosis || "Not specified",
+          treatment: record.treatment || record.notes || "Not specified",
+          diet: record.pathya ? `Pathya: ${record.pathya}${record.apathya ? `; Apathya: ${record.apathya}` : ""}` : "Not specified",
+          followup: record.followup || "Not specified",
+        }));
+
+        setRecords(formattedRecords);
+      } catch (error) {
+        console.error("Failed to load medical records:", error);
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    loadRecords();
+  }, []);
+
   return (
     <div style={{ padding: "2.5rem" }}>
       <SectionHeader title={t("pt.rec.title")} sub={t("pt.rec.sub")} />
+
       <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-        {RECORDS.map(rec => (
-          <div key={rec.id} className="record-card" onClick={() => setSelected(rec)}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "1rem" }}>
-              <div style={{ flex: 1 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "0.4rem" }}>
-                  <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1rem", fontWeight: 600, color: "var(--text-primary)" }}>{rec.problem}</h3>
-                  <Badge label={rec.status === "ongoing" ? t("common.active") : t("common.resolved")} color={rec.status === "ongoing" ? "gold" : "green"} />
-                </div>
-                <p style={{ color: "var(--text-secondary)", fontSize: "0.85rem", lineHeight: 1.5, marginBottom: "0.6rem" }}>{rec.summary}</p>
-                <div style={{ display: "flex", gap: "1.25rem", flexWrap: "wrap" }}>
-                  {[{ icon: "file", text: rec.id }, { icon: "calendar", text: rec.date }, { icon: "user", text: rec.doctor }].map(m => (
-                    <span key={m.icon} style={{ display: "flex", alignItems: "center", gap: "0.3rem", color: "var(--text-muted)", fontSize: "0.78rem" }}>
-                      <Icon name={m.icon} size={12} color="var(--text-muted)" />{m.text}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              <Icon name="arrow-right" size={20} color="var(--sage)" />
-            </div>
+        {loading ? (
+          <div
+            style={{
+              padding: "2rem",
+              textAlign: "center",
+              color: "var(--text-muted)",
+            }}
+          >
+            Loading medical records...
           </div>
-        ))}
+        ) : records.length === 0 ? (
+          <div
+            style={{
+              padding: "2rem",
+              textAlign: "center",
+              color: "var(--text-muted)",
+            }}
+          >
+            No medical records found.
+          </div>
+        ) : (
+          records.map(rec => (
+            <div
+              key={rec.id}
+              className="record-card"
+              onClick={() => setSelected(rec)}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "flex-start",
+                  gap: "1rem",
+                }}
+              >
+                <div style={{ flex: 1 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "0.75rem",
+                      marginBottom: "0.4rem",
+                    }}
+                  >
+                    <h3
+                      style={{
+                        fontFamily: "'Lora', serif",
+                        fontSize: "1rem",
+                        fontWeight: 600,
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      {rec.problem}
+                    </h3>
+
+                    <Badge
+                      label={
+                        rec.status === "ongoing"
+                          ? t("common.active")
+                          : t("common.resolved")
+                      }
+                      color={rec.status === "ongoing" ? "gold" : "green"}
+                    />
+                  </div>
+
+                  <p
+                    style={{
+                      color: "var(--text-secondary)",
+                      fontSize: "0.85rem",
+                      lineHeight: 1.5,
+                      marginBottom: "0.6rem",
+                    }}
+                  >
+                    {rec.summary}
+                  </p>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      gap: "1.25rem",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    {[
+                      { icon: "file", text: rec.id },
+                      { icon: "calendar", text: rec.date },
+                      { icon: "user", text: rec.doctor },
+                    ].map(m => (
+                      <span
+                        key={m.icon}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "0.3rem",
+                          color: "var(--text-muted)",
+                          fontSize: "0.78rem",
+                        }}
+                      >
+                        <Icon
+                          name={m.icon}
+                          size={12}
+                          color="var(--text-muted)"
+                        />
+                        {m.text}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <Icon name="arrow-right" size={20} color="var(--sage)" />
+              </div>
+            </div>
+          ))
+        )}
       </div>
 
       {selected && (
-        <div className="modal-overlay" onClick={() => setSelected(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: 700 }}>
-            <div style={{ padding: "1.5rem 1.75rem", borderBottom: "1px solid var(--border-color)", display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+        <div
+          className="modal-overlay"
+          onClick={() => setSelected(null)}
+        >
+          <div
+            className="modal-content"
+            onClick={e => e.stopPropagation()}
+            style={{ maxWidth: 700 }}
+          >
+            <div
+              style={{
+                padding: "1.5rem 1.75rem",
+                borderBottom: "1px solid var(--border-color)",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "flex-start",
+              }}
+            >
               <div>
-                <Badge label={selected.status === "ongoing" ? t("common.active") : t("common.resolved")} color={selected.status === "ongoing" ? "gold" : "green"} />
-                <h2 style={{ fontFamily: "'Lora', serif", fontSize: "1.3rem", fontWeight: 600, color: "var(--text-primary)", marginTop: "0.35rem" }}>{selected.problem}</h2>
-                <p style={{ color: "var(--text-muted)", fontSize: "0.78rem", marginTop: "0.2rem" }}>{selected.id} · {selected.date} · {selected.doctor}</p>
+                <Badge
+                  label={
+                    selected.status === "ongoing"
+                      ? t("common.active")
+                      : t("common.resolved")
+                  }
+                  color={selected.status === "ongoing" ? "gold" : "green"}
+                />
+
+                <h2
+                  style={{
+                    fontFamily: "'Lora', serif",
+                    fontSize: "1.3rem",
+                    fontWeight: 600,
+                    color: "var(--text-primary)",
+                    marginTop: "0.35rem",
+                  }}
+                >
+                  {selected.problem}
+                </h2>
+
+                <p
+                  style={{
+                    color: "var(--text-muted)",
+                    fontSize: "0.78rem",
+                    marginTop: "0.2rem",
+                  }}
+                >
+                  {selected.id} · {selected.date} · {selected.doctor}
+                </p>
               </div>
+
               <div style={{ display: "flex", gap: "0.5rem" }}>
-                <button onClick={() => printRecord(selected)} style={{ background: "var(--cream)", border: "1px solid var(--border-color)", borderRadius: "8px", padding: "0.4rem 0.75rem", fontSize: "0.75rem", cursor: "pointer", display: "flex", alignItems: "center", gap: "0.35rem", color: "var(--text-secondary)", fontWeight: 500 }}>
-                  <Icon name="printer" size={14} color="var(--text-secondary)" /> {t("common.print")}
+                <button
+                  onClick={() => printRecord(selected)}
+                  style={{
+                    background: "var(--cream)",
+                    border: "1px solid var(--border-color)",
+                    borderRadius: "8px",
+                    padding: "0.4rem 0.75rem",
+                    fontSize: "0.75rem",
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "0.35rem",
+                    color: "var(--text-secondary)",
+                    fontWeight: 500,
+                  }}
+                >
+                  <Icon
+                    name="printer"
+                    size={14}
+                    color="var(--text-secondary)"
+                  />
+                  {t("common.print")}
                 </button>
-                <button onClick={() => setSelected(null)} style={{ background: "var(--cream)", border: "1px solid var(--border-color)", borderRadius: "50%", width: 36, height: 36, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
-                  <Icon name="close" size={17} color="var(--text-secondary)" />
+
+                <button
+                  onClick={() => setSelected(null)}
+                  style={{
+                    background: "var(--cream)",
+                    border: "1px solid var(--border-color)",
+                    borderRadius: "50%",
+                    width: 36,
+                    height: 36,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  <Icon
+                    name="close"
+                    size={17}
+                    color="var(--text-secondary)"
+                  />
                 </button>
               </div>
             </div>
-            <div style={{ padding: "1.5rem 1.75rem", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1.25rem" }}>
-              {[[t("pt.rec.whenStarted"), selected.started], [t("pt.rec.location"), selected.location], [t("pt.rec.doshaAssessment"), selected.dosha], [t("pt.rec.prakriti"), selected.prakriti], [t("pt.rec.vikriti"), selected.vikriti], [t("pt.rec.agni"), selected.agni]].map(([k, v]) => (
+
+            <div
+              style={{
+                padding: "1.5rem 1.75rem",
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: "1.25rem",
+              }}
+            >
+              {[
+                [t("pt.rec.whenStarted"), selected.started],
+                [t("pt.rec.location"), selected.location],
+                [t("pt.rec.doshaAssessment"), selected.dosha],
+                [t("pt.rec.prakriti"), selected.prakriti],
+                [t("pt.rec.vikriti"), selected.vikriti],
+                [t("pt.rec.agni"), selected.agni],
+              ].map(([k, v]) => (
                 <div key={k}>
-                  <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.25rem" }}>{k}</div>
-                  <div style={{ color: "var(--text-primary)", fontSize: "0.875rem" }}>{v}</div>
+                  <div
+                    style={{
+                      fontSize: "0.68rem",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.08em",
+                      color: "var(--gold)",
+                      fontWeight: 600,
+                      marginBottom: "0.25rem",
+                    }}
+                  >
+                    {k}
+                  </div>
+                  <div
+                    style={{
+                      color: "var(--text-primary)",
+                      fontSize: "0.875rem",
+                    }}
+                  >
+                    {v}
+                  </div>
                 </div>
               ))}
+
               <div style={{ gridColumn: "span 2" }}>
-                <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.25rem" }}>{t("pt.rec.development")}</div>
-                <div style={{ color: "var(--text-primary)", fontSize: "0.875rem", lineHeight: 1.6 }}>{selected.development}</div>
-              </div>
-              <div style={{ gridColumn: "span 2" }}>
-                <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.4rem" }}>{t("pt.rec.symptoms")}</div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
-                  {selected.symptoms.map(s => <Badge key={s} label={s} color="bark" />)}
+                <div
+                  style={{
+                    fontSize: "0.68rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--gold)",
+                    fontWeight: 600,
+                    marginBottom: "0.25rem",
+                  }}
+                >
+                  {t("pt.rec.development")}
+                </div>
+
+                <div
+                  style={{
+                    color: "var(--text-primary)",
+                    fontSize: "0.875rem",
+                    lineHeight: 1.6,
+                  }}
+                >
+                  {selected.development}
                 </div>
               </div>
+
               <div style={{ gridColumn: "span 2" }}>
-                <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.25rem" }}>{t("pt.rec.diagnosis")}</div>
-                <div style={{ color: "var(--text-primary)", fontSize: "0.875rem" }}>{selected.diagnosis}</div>
+                <div
+                  style={{
+                    fontSize: "0.68rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--gold)",
+                    fontWeight: 600,
+                    marginBottom: "0.4rem",
+                  }}
+                >
+                  {t("pt.rec.symptoms")}
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: "0.4rem",
+                  }}
+                >
+                  {selected.symptoms.map(s => (
+                    <Badge key={s} label={s} color="bark" />
+                  ))}
+                </div>
               </div>
+
               <div style={{ gridColumn: "span 2" }}>
-                <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.25rem" }}>{t("pt.rec.treatment")}</div>
-                <div style={{ color: "var(--text-primary)", fontSize: "0.875rem", lineHeight: 1.6 }}>{selected.treatment}</div>
+                <div
+                  style={{
+                    fontSize: "0.68rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--gold)",
+                    fontWeight: 600,
+                    marginBottom: "0.25rem",
+                  }}
+                >
+                  {t("pt.rec.diagnosis")}
+                </div>
+
+                <div
+                  style={{
+                    color: "var(--text-primary)",
+                    fontSize: "0.875rem",
+                  }}
+                >
+                  {selected.diagnosis}
+                </div>
               </div>
+
               <div style={{ gridColumn: "span 2" }}>
-                <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.25rem" }}>{t("pt.rec.dietLifestyle")}</div>
-                <div style={{ color: "var(--text-primary)", fontSize: "0.875rem", lineHeight: 1.6 }}>{selected.diet}</div>
+                <div
+                  style={{
+                    fontSize: "0.68rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--gold)",
+                    fontWeight: 600,
+                    marginBottom: "0.25rem",
+                  }}
+                >
+                  {t("pt.rec.treatment")}
+                </div>
+
+                <div
+                  style={{
+                    color: "var(--text-primary)",
+                    fontSize: "0.875rem",
+                    lineHeight: 1.6,
+                  }}
+                >
+                  {selected.treatment}
+                </div>
+              </div>
+
+              <div style={{ gridColumn: "span 2" }}>
+                <div
+                  style={{
+                    fontSize: "0.68rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.08em",
+                    color: "var(--gold)",
+                    fontWeight: 600,
+                    marginBottom: "0.25rem",
+                  }}
+                >
+                  {t("pt.rec.dietLifestyle")}
+                </div>
+
+                <div
+                  style={{
+                    color: "var(--text-primary)",
+                    fontSize: "0.875rem",
+                    lineHeight: 1.6,
+                  }}
+                >
+                  {selected.diet}
+                </div>
               </div>
             </div>
-            <div style={{ margin: "0 1.75rem 1.5rem", background: "var(--parchment)", borderRadius: "10px", padding: "0.875rem 1.25rem", display: "flex", alignItems: "center", gap: "0.6rem" }}>
+
+            <div
+              style={{
+                margin: "0 1.75rem 1.5rem",
+                background: "var(--parchment)",
+                borderRadius: "10px",
+                padding: "0.875rem 1.25rem",
+                display: "flex",
+                alignItems: "center",
+                gap: "0.6rem",
+              }}
+            >
               <Icon name="calendar" size={15} color="var(--forest)" />
-              <span style={{ fontSize: "0.85rem", color: "var(--text-secondary)" }}>{t("pt.rec.followUp")}: <strong style={{ color: "var(--forest)" }}>{selected.followup}</strong></span>
+
+              <span
+                style={{
+                  fontSize: "0.85rem",
+                  color: "var(--text-secondary)",
+                }}
+              >
+                {t("pt.rec.followUp")}:{" "}
+                <strong style={{ color: "var(--forest)" }}>
+                  {selected.followup}
+                </strong>
+              </span>
             </div>
           </div>
         </div>
@@ -270,74 +1210,619 @@ function MyRecords() {
   );
 }
 
+
 /* ─── Appointments ─── */
 function PatientAppointments() {
   const { t } = useT();
+
+  const patientId = auth.currentUser?.uid || "";
+  const patientName = auth.currentUser?.displayName || "Patient";
+
+  const [doctors, setDoctors] = useState<{ id: string; name: string }[]>([]);
+
+useEffect(() => {
+  async function loadDoctors() {
+    try {
+      const q = query(
+        collection(db, "users"),
+        where("role", "==", "doctor")
+      );
+
+      const snapshot = await getDocs(q);
+
+      const approvedDoctors = snapshot.docs
+        .filter((d) => {
+          const data = d.data();
+          const status = String(
+            data.verificationStatus ?? data.status ?? ""
+          ).toLowerCase();
+          return status === "approved" || status === "verified";
+        })
+        .map((doc) => ({
+          id: doc.id,
+          name: String(doc.data().fullName || doc.data().name || ""),
+        }))
+        .filter((doctor) => doctor.name);
+
+      setDoctors(approvedDoctors);
+    } catch (error) {
+      console.error("Failed to load doctors:", error);
+    }
+  }
+
+  loadDoctors();
+}, []);
+
+  const slots = [
+    "09:00 AM",
+    "10:30 AM",
+    "12:00 PM",
+    "02:30 PM",
+    "04:00 PM",
+  ];
+
   const [booked, setBooked] = useState(false);
-  const myApts = APPOINTMENTS.filter(a => a.patientId === "AYU-2026-00126");
-  const slots = ["09:00 AM", "10:30 AM", "12:00 PM", "02:30 PM", "04:00 PM"];
+  const [myApts, setMyApts] = useState<any[]>([]);
+  const [loadingAppointments, setLoadingAppointments] = useState(true);
   const [selectedSlot, setSelectedSlot] = useState("");
+  const [selectedDoctor, setSelectedDoctor] = useState("");
+  const [selectedDate, setSelectedDate] = useState(
+    new Date().toISOString().split("T")[0]
+  );
+  const [booking, setBooking] = useState(false);
+
+  useEffect(() => {
+    async function loadAppointments() {
+      try {
+        const data = await getPatientAppointments(patientId);
+        setMyApts(data);
+      } catch (error) {
+        console.error("Failed to load appointments:", error);
+      } finally {
+        setLoadingAppointments(false);
+      }
+    }
+
+    loadAppointments();
+  }, []);
+
+  const handleBookAppointment = async () => {
+    console.log("AUTH USER:", auth.currentUser);
+    console.log("AUTH UID:", auth.currentUser?.uid);
+    if (!selectedDoctor || !selectedDate || !selectedSlot) {
+      return;
+    }
+
+    try {
+      setBooking(true);
+
+      const selectedDoctorData = doctors.find(
+  (doctor) => doctor.name === selectedDoctor
+);
+
+await createAppointment({
+  appointmentId: `APT-${Date.now()}`,
+  patientId: patientId,
+  patientName: patientName,
+  doctorId: selectedDoctorData?.id || "",
+  doctorName: selectedDoctor,
+  appointmentDate: selectedDate,
+  appointmentTime: selectedSlot,
+  status: "scheduled",
+});
+      window.dispatchEvent(new Event("appointmentsUpdated"));
+
+      const updatedAppointments =
+        await getPatientAppointments(patientId);
+
+      setMyApts(updatedAppointments);
+      setBooked(true);
+    } catch (error) {
+      console.error("Failed to book appointment:", error);
+      alert(
+        "Unable to book appointment. Please try again."
+      );
+    } finally {
+      setBooking(false);
+    }
+  };
+
+  const handleBookAnother = () => {
+    setBooked(false);
+    setSelectedDoctor("");
+    setSelectedSlot("");
+  };
 
   return (
     <div style={{ padding: "2.5rem" }}>
-      <SectionHeader title={t("pt.apt.title")} sub={t("pt.apt.sub")} />
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr", gap: "1.5rem" }}>
+      <SectionHeader
+        title={t("pt.apt.title")}
+        sub={t("pt.apt.sub")}
+      />
+
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "1fr 1.4fr",
+          gap: "1.5rem",
+        }}
+      >
+        {/* BOOK APPOINTMENT */}
         <Card style={{ padding: "1.5rem" }}>
-          <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1rem", fontWeight: 600, color: "var(--text-primary)", marginBottom: "1.25rem" }}>
-            {booked ? t("pt.apt.confirmed") : t("pt.apt.bookOpd")}
+          <h3
+            style={{
+              fontFamily: "'Lora', serif",
+              fontSize: "1rem",
+              fontWeight: 600,
+              color: "var(--text-primary)",
+              marginBottom: "1.25rem",
+            }}
+          >
+            {booked
+              ? "Appointment Confirmed"
+              : "Book an Appointment"}
           </h3>
+
           {booked ? (
-            <div style={{ textAlign: "center", padding: "1.5rem 0" }}>
-              <div style={{ width: 56, height: 56, borderRadius: "50%", background: "#E8F5E3", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 1rem" }}>
-                <Icon name="check" size={28} color="var(--forest)" />
+            <div
+              style={{
+                textAlign: "center",
+                padding: "1.5rem 0",
+              }}
+            >
+              <div
+                style={{
+                  width: 56,
+                  height: 56,
+                  borderRadius: "50%",
+                  background: "#E8F5E3",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  margin: "0 auto 1rem",
+                }}
+              >
+                <Icon
+                  name="check"
+                  size={28}
+                  color="var(--forest)"
+                />
               </div>
-              <p style={{ color: "var(--text-secondary)", fontSize: "0.875rem", lineHeight: 1.6 }}>Your appointment with Dr. Priya Sharma at <strong>{selectedSlot}</strong> is confirmed.</p>
-              <button className="btn-outline" style={{ marginTop: "1rem", width: "100%" }} onClick={() => { setBooked(false); setSelectedSlot(""); }}>{t("pt.apt.bookAnother")}</button>
+
+              <h4
+                style={{
+                  marginBottom: "0.75rem",
+                  color: "var(--text-primary)",
+                }}
+              >
+                Appointment Confirmed
+              </h4>
+
+              <p
+                style={{
+                  color: "var(--text-secondary)",
+                  fontSize: "0.875rem",
+                  lineHeight: 1.6,
+                }}
+              >
+                Your appointment with{" "}
+                <strong>{selectedDoctor}</strong> is confirmed.
+              </p>
+
+              <p
+                style={{
+                  color: "var(--text-secondary)",
+                  fontSize: "0.875rem",
+                  marginTop: "0.5rem",
+                }}
+              >
+                <strong>Date:</strong> {selectedDate}
+              </p>
+
+              <p
+                style={{
+                  color: "var(--text-secondary)",
+                  fontSize: "0.875rem",
+                }}
+              >
+                <strong>Time:</strong> {selectedSlot}
+              </p>
+
+              <button
+                className="btn-outline"
+                style={{
+                  marginTop: "1rem",
+                  width: "100%",
+                }}
+                onClick={handleBookAnother}
+              >
+                Book Another Appointment
+              </button>
             </div>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "1rem",
+              }}
+            >
+              {/* DATE */}
               <div>
-                <label style={{ display: "block", fontSize: "0.72rem", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "0.35rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>{t("pt.apt.preferredDate")}</label>
-                <input type="date" defaultValue="2024-03-22" style={{ width: "100%", padding: "0.65rem 0.9rem", border: "1.5px solid var(--border-color)", borderRadius: "10px", fontSize: "0.875rem", color: "var(--text-primary)", background: "#fff" }} />
+                <label
+                  style={{
+                    display: "block",
+                    fontSize: "0.72rem",
+                    fontWeight: 600,
+                    color: "var(--text-secondary)",
+                    marginBottom: "0.35rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.05em",
+                  }}
+                >
+                  Preferred Date
+                </label>
+
+                <input
+                  type="date"
+                  value={selectedDate}
+                  min={
+                    new Date()
+                      .toISOString()
+                      .split("T")[0]
+                  }
+                  onChange={(e) =>
+                    setSelectedDate(e.target.value)
+                  }
+                  style={{
+                    width: "100%",
+                    padding: "0.65rem 0.9rem",
+                    border:
+                      "1.5px solid var(--border-color)",
+                    borderRadius: "10px",
+                    fontSize: "0.875rem",
+                    color: "var(--text-primary)",
+                    background: "#fff",
+                  }}
+                />
               </div>
+
+              {/* DOCTOR */}
               <div>
-                <label style={{ display: "block", fontSize: "0.72rem", fontWeight: 600, color: "var(--text-secondary)", marginBottom: "0.35rem", textTransform: "uppercase", letterSpacing: "0.05em" }}>{t("pt.apt.availableSlots")}</label>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem" }}>
-                  {slots.map(s => (
-                    <button key={s} onClick={() => setSelectedSlot(s)} style={{ padding: "0.5rem", borderRadius: "8px", border: `1.5px solid ${selectedSlot === s ? "var(--forest)" : "var(--border-color)"}`, background: selectedSlot === s ? "var(--forest)" : "#fff", color: selectedSlot === s ? "var(--cream)" : "var(--text-secondary)", fontSize: "0.8rem", cursor: "pointer", fontWeight: selectedSlot === s ? 600 : 400 }}>
-                      {s}
+                <label
+                  style={{
+                    display: "block",
+                    fontSize: "0.72rem",
+                    fontWeight: 600,
+                    color: "var(--text-secondary)",
+                    marginBottom: "0.35rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.05em",
+                  }}
+                >
+                  Select Doctor
+                </label>
+
+                <select
+                  value={selectedDoctor}
+                  onChange={(e) =>
+                    setSelectedDoctor(e.target.value)
+                  }
+                  style={{
+                    width: "100%",
+                    padding: "0.65rem 0.9rem",
+                    border:
+                      "1.5px solid var(--border-color)",
+                    borderRadius: "10px",
+                    fontSize: "0.875rem",
+                    color: "var(--text-primary)",
+                    background: "#fff",
+                    cursor: "pointer",
+                  }}
+                >
+                  <option value="">
+                    Select a doctor
+                  </option>
+
+                  {doctors.map((doctor) => (
+                  <option key={doctor.id} value={doctor.name}>
+                  {doctor.name}
+                  </option>
+            ))}
+                </select>
+              </div>
+
+              {/* AVAILABLE SLOTS */}
+              <div>
+                <label
+                  style={{
+                    display: "block",
+                    fontSize: "0.72rem",
+                    fontWeight: 600,
+                    color: "var(--text-secondary)",
+                    marginBottom: "0.35rem",
+                    textTransform: "uppercase",
+                    letterSpacing: "0.05em",
+                  }}
+                >
+                  Available Slots
+                </label>
+
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns:
+                      "1fr 1fr",
+                    gap: "0.5rem",
+                  }}
+                >
+                  {slots.map((slot) => (
+                    <button
+                      key={slot}
+                      type="button"
+                      onClick={() =>
+                        setSelectedSlot(slot)
+                      }
+                      style={{
+                        padding: "0.65rem",
+                        borderRadius: "8px",
+                        border: `1.5px solid ${
+                          selectedSlot === slot
+                            ? "var(--forest)"
+                            : "var(--border-color)"
+                        }`,
+                        background:
+                          selectedSlot === slot
+                            ? "var(--forest)"
+                            : "#fff",
+                        color:
+                          selectedSlot === slot
+                            ? "var(--cream)"
+                            : "var(--text-secondary)",
+                        fontSize: "0.8rem",
+                        cursor: "pointer",
+                        fontWeight:
+                          selectedSlot === slot
+                            ? 600
+                            : 400,
+                      }}
+                    >
+                      {slot}
                     </button>
                   ))}
                 </div>
               </div>
-              <button className="btn-primary" disabled={!selectedSlot} onClick={() => setBooked(true)} style={{ width: "100%", justifyContent: "center", opacity: selectedSlot ? 1 : 0.5 }}>
-                {t("pt.apt.bookSlot")}
+
+              {/* BOOK BUTTON */}
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={
+                  !selectedDoctor ||
+                  !selectedDate ||
+                  !selectedSlot ||
+                  booking
+                }
+                onClick={handleBookAppointment}
+                style={{
+                  width: "100%",
+                  justifyContent: "center",
+                  opacity:
+                    selectedDoctor &&
+                    selectedDate &&
+                    selectedSlot &&
+                    !booking
+                      ? 1
+                      : 0.5,
+                }}
+              >
+                {booking
+                  ? "Booking..."
+                  : "Book Appointment"}
               </button>
             </div>
           )}
         </Card>
+
+        {/* MY APPOINTMENTS */}
         <Card>
-          <div style={{ padding: "1.25rem 1.5rem", borderBottom: "1px solid var(--border-color)" }}>
-            <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1rem", fontWeight: 600, color: "var(--text-primary)" }}>{t("pt.apt.myAppointments")}</h3>
+          <div
+            style={{
+              padding: "1.25rem 1.5rem",
+              borderBottom:
+                "1px solid var(--border-color)",
+            }}
+          >
+            <h3
+              style={{
+                fontFamily: "'Lora', serif",
+                fontSize: "1rem",
+                fontWeight: 600,
+                color: "var(--text-primary)",
+              }}
+            >
+              My Appointments
+            </h3>
           </div>
-          {myApts.map(a => (
-            <div key={a.id} style={{ padding: "1rem 1.5rem", borderBottom: "1px solid var(--border-color)", display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-              <div>
-                <div style={{ fontWeight: 600, fontSize: "0.875rem", color: "var(--text-primary)" }}>{a.type}</div>
-                <div style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: "0.15rem" }}>{a.date} at {a.time}</div>
-                <div style={{ fontSize: "0.75rem", color: "var(--text-secondary)", marginTop: "0.1rem" }}>{a.doctor}</div>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "0.4rem" }}>
-                <Badge label={a.status} color={a.status === "Scheduled" ? "sage" : a.status === "Completed" ? "green" : "bark"} />
-                {a.status === "Scheduled" && (
-                  <div style={{ display: "flex", gap: "0.4rem" }}>
-                    <button style={{ fontSize: "0.7rem", color: "var(--bark)", background: "none", border: "none", cursor: "pointer", fontWeight: 600 }}>{t("pt.apt.reschedule")}</button>
-                    <button style={{ fontSize: "0.7rem", color: "#EF4444", background: "none", border: "none", cursor: "pointer", fontWeight: 600 }}>{t("common.cancel")}</button>
-                  </div>
-                )}
-              </div>
+
+          {loadingAppointments ? (
+            <div
+              style={{
+                padding: "2rem 1.5rem",
+                textAlign: "center",
+                color: "var(--text-muted)",
+              }}
+            >
+              Loading appointments...
             </div>
-          ))}
+          ) : myApts.length === 0 ? (
+            <div
+              style={{
+                padding: "2rem 1.5rem",
+                textAlign: "center",
+                color: "var(--text-muted)",
+              }}
+            >
+              No appointments found.
+            </div>
+          ) : (
+            myApts.map((appointment) => (
+  <div
+    key={appointment.id}
+    style={{
+      padding: "1rem 1.5rem",
+      borderBottom: "1px solid var(--border-color)",
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "flex-start",
+      gap: "1rem",
+    }}
+  >
+    <div>
+      <div
+        style={{
+          fontWeight: 600,
+          fontSize: "0.875rem",
+          color: "var(--text-primary)",
+        }}
+      >
+        OPD Consultation
+      </div>
+
+      <div
+        style={{
+          fontSize: "0.75rem",
+          color: "var(--text-muted)",
+          marginTop: "0.25rem",
+        }}
+      >
+        {appointment.appointmentDate} at{" "}
+        {appointment.appointmentTime}
+      </div>
+
+      <div
+        style={{
+          fontSize: "0.75rem",
+          color: "var(--text-secondary)",
+          marginTop: "0.25rem",
+        }}
+      >
+        {appointment.doctorName || "Doctor not assigned"}
+      </div>
+
+      <div
+        style={{
+          fontSize: "0.7rem",
+          color: "var(--text-muted)",
+          marginTop: "0.35rem",
+        }}
+      >
+        Appointment ID: {appointment.appointmentId}
+      </div>
+
+      {/* RESCHEDULE + CANCEL */}
+      {appointment.status === "scheduled" && (
+        <div
+          style={{
+            display: "flex",
+            gap: "0.75rem",
+            marginTop: "0.6rem",
+          }}
+        >
+          <button
+            style={{
+              fontSize: "0.7rem",
+              color: "var(--bark)",
+              background: "none",
+              border: "none",
+              cursor: "pointer",
+              fontWeight: 600,
+              padding: 0,
+            }}
+            onClick={async () => {
+              const newSlot = window.prompt(
+                "Enter new time:\n09:00 AM\n10:30 AM\n12:00 PM\n02:30 PM\n04:00 PM"
+              );
+
+              if (!newSlot) return;
+
+              try {
+                await updateAppointment(appointment.id, {
+                  appointmentTime: newSlot,
+                });
+
+                const updatedAppointments =
+                  await getPatientAppointments(patientId);
+
+                setMyApts(updatedAppointments);
+              } catch (error) {
+                console.error(
+                  "Failed to reschedule appointment:",
+                  error
+                );
+              }
+            }}
+          >
+            Reschedule
+          </button>
+
+          <button
+            style={{
+              fontSize: "0.7rem",
+              color: "#EF4444",
+              background: "none",
+              border: "none",
+              cursor: "pointer",
+              fontWeight: 600,
+              padding: 0,
+            }}
+            onClick={async () => {
+              const confirmed = window.confirm(
+                "Are you sure you want to cancel this appointment?"
+              );
+
+              if (!confirmed) return;
+
+              try {
+                await cancelAppointment(appointment.id);
+
+                const updatedAppointments =
+                  await getPatientAppointments(patientId);
+
+                setMyApts(updatedAppointments);
+              } catch (error) {
+                console.error(
+                  "Failed to cancel appointment:",
+                  error
+                );
+              }
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+    </div>
+
+    <Badge
+      label={
+        appointment.status === "scheduled"
+          ? "Scheduled"
+          : appointment.status === "completed"
+          ? "Completed"
+          : "Cancelled"
+      }
+      color={
+        appointment.status === "scheduled"
+          ? "sage"
+          : appointment.status === "completed"
+          ? "green"
+          : "bark"
+      }
+    />
+  </div>
+))
+          )}
         </Card>
       </div>
     </div>
@@ -347,100 +1832,201 @@ function PatientAppointments() {
 /* ─── Prescriptions ─── */
 function Prescriptions() {
   const { t } = useT();
-  const [detailOpen, setDetailOpen] = useState(false);
-  const rx = PRESCRIPTIONS[0];
+  const [prescriptions, setPrescriptions] = useState<any[]>([]);
+  const [selectedRx, setSelectedRx] = useState<any | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const patientId = auth.currentUser?.uid || "";
+
+  useEffect(() => {
+    async function loadPrescriptions() {
+      if (!patientId) {
+        setPrescriptions([]);
+        setLoading(false);
+        return;
+      }
+      try {
+        const data = await getPatientPrescriptions(patientId);
+        setPrescriptions(data || []);
+      } catch (error) {
+        console.error("Failed to load prescriptions:", error);
+        setPrescriptions([]);
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    loadPrescriptions();
+  }, [patientId]);
+
+  const handlePrint = (p: any) => {
+    const formatted = {
+      id: p.prescriptionId || p.id,
+      hospital: p.hospitalName || "AyurCase Ayurvedic Hospital",
+      hospitalAddress: "AIIA Campus, New Delhi",
+      doctorName: p.doctorName || "Doctor",
+      qualification: "BAMS, MD (Ayurveda)",
+      registration: "AYU-REG-2024",
+      patientName: p.patientName || auth.currentUser?.displayName || "Patient",
+      age: "—",
+      patientId: p.patientId || patientId,
+      date: p.prescriptionDate || new Date().toISOString().split("T")[0],
+      medicines: [
+        {
+          name: p.medicine || "Prescribed Medicine",
+          form: "Churna / Vati / Kwatha",
+          dosage: p.dosage || "As directed",
+          frequency: p.frequency || "Twice daily",
+          duration: p.duration || "14 days",
+          timing: "After meals",
+          anupana: "Warm water",
+        },
+      ],
+      detailInfo: {
+        overview: p.notes || "Follow recommended Ayurvedic dosage schedule.",
+        procedure: "Standard oral administration with warm water.",
+        pathya: "Warm, freshly cooked foods, light diet.",
+        apathya: "Cold beverages, deep-fried food, heavy dairy.",
+        notes: p.instructions || "Take as prescribed.",
+        followup: "14 days",
+      },
+    };
+    printPrescription(formatted as any);
+  };
+
+  if (loading) {
+    return <div style={{ padding: "2.5rem" }}>Loading prescriptions...</div>;
+  }
+
   return (
     <div style={{ padding: "2.5rem" }}>
       <SectionHeader title={t("pt.rx.title")} sub={t("pt.rx.sub")} />
-      <Card style={{ overflow: "hidden" }}>
-        <div style={{ background: "var(--forest)", padding: "1.5rem 1.75rem", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "1rem" }}>
-          <div>
-            <div style={{ fontFamily: "'Lora', serif", fontSize: "1.15rem", fontWeight: 600, color: "var(--cream)" }}>{rx.hospital}</div>
-            <div style={{ color: "rgba(247,242,232,0.55)", fontSize: "0.78rem", marginTop: "0.15rem" }}>{rx.hospitalAddress}</div>
-          </div>
-          <div style={{ textAlign: "right" }}>
-            <div style={{ color: "var(--gold-light)", fontSize: "0.85rem", fontWeight: 600 }}>{rx.doctorName}</div>
-            <div style={{ color: "rgba(247,242,232,0.5)", fontSize: "0.72rem" }}>{rx.qualification}</div>
-            <div style={{ color: "rgba(247,242,232,0.4)", fontSize: "0.68rem" }}>Reg: {rx.registration}</div>
-          </div>
-        </div>
-        <div style={{ padding: "1.5rem 1.75rem" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: "1rem", background: "var(--parchment)", borderRadius: "10px", padding: "1rem 1.25rem", marginBottom: "1.5rem" }}>
-            {[[t("pt.rx.recordId"), rx.id], [t("pt.rx.patientName"), rx.patientName + " (Age " + rx.age + ")"], [t("pt.rx.patientId"), rx.patientId], ["Date", rx.date]].map(([k, v]) => (
-              <div key={k}>
-                <div style={{ fontSize: "0.65rem", textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--text-muted)", marginBottom: "0.2rem" }}>{k}</div>
-                <div style={{ fontWeight: 600, color: "var(--text-primary)", fontSize: "0.82rem" }}>{v}</div>
-              </div>
-            ))}
-          </div>
-          <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.75rem" }}>{t("pt.rx.prescribedMedicines")}</div>
-          <div style={{ border: "1px solid var(--border-color)", borderRadius: "12px", overflow: "hidden" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.845rem" }}>
-              <thead>
-                <tr style={{ background: "var(--cream)", borderBottom: "1px solid var(--border-color)" }}>
-                  {[t("pt.rx.medicine"), t("pt.rx.form"), t("pt.rx.dosage"), t("pt.rx.frequency"), t("pt.rx.duration"), t("pt.rx.timing")].map(h => (
-                    <th key={h} style={{ padding: "0.65rem 0.9rem", textAlign: "left", fontWeight: 600, color: "var(--text-secondary)", fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "0.04em" }}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rx.medicines.map((m, i) => (
-                  <tr key={i} style={{ borderBottom: i < rx.medicines.length - 1 ? "1px solid var(--border-color)" : "none" }}>
-                    <td style={{ padding: "0.85rem 0.9rem", fontWeight: 600, color: "var(--text-primary)" }}>{m.name}</td>
-                    <td style={{ padding: "0.85rem 0.9rem", color: "var(--text-secondary)" }}>{m.form}</td>
-                    <td style={{ padding: "0.85rem 0.9rem", color: "var(--text-secondary)" }}>{m.dosage}</td>
-                    <td style={{ padding: "0.85rem 0.9rem", color: "var(--text-secondary)" }}>{m.frequency}</td>
-                    <td style={{ padding: "0.85rem 0.9rem", color: "var(--text-secondary)" }}>{m.duration}</td>
-                    <td style={{ padding: "0.85rem 0.9rem", color: "var(--text-secondary)" }}>{m.timing}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div style={{ display: "flex", gap: "1rem", marginTop: "1.25rem" }}>
-            <button className="btn-primary" onClick={() => setDetailOpen(true)} style={{ fontSize: "0.85rem" }}>{t("pt.rx.viewComplete")}</button>
-            <button className="btn-outline" style={{ fontSize: "0.85rem", display: "flex", alignItems: "center", gap: "0.4rem" }} onClick={() => printPrescription(rx)}><Icon name="printer" size={15} color="var(--forest)" />{t("common.print")}</button>
-          </div>
-        </div>
-      </Card>
 
-      {detailOpen && (
-        <div className="modal-overlay" onClick={() => setDetailOpen(false)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: 680 }}>
-            <div style={{ padding: "1.5rem 1.75rem", borderBottom: "1px solid var(--border-color)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div>
-                <h2 style={{ fontFamily: "'Lora', serif", fontSize: "1.25rem", fontWeight: 600, color: "var(--text-primary)" }}>{t("pt.rx.completeTitle")}</h2>
-                <p style={{ color: "var(--text-muted)", fontSize: "0.78rem", marginTop: "0.2rem" }}>{rx.id} · {rx.date}</p>
-              </div>
-              <div style={{ display: "flex", gap: "0.5rem" }}>
-                <button onClick={() => printPrescription(rx)} style={{ background: "var(--cream)", border: "1px solid var(--border-color)", borderRadius: "8px", padding: "0.4rem 0.75rem", fontSize: "0.75rem", cursor: "pointer", display: "flex", alignItems: "center", gap: "0.35rem", color: "var(--text-secondary)" }}>
-                  <Icon name="printer" size={14} color="var(--text-secondary)" /> {t("common.print")}
-                </button>
-                <button onClick={() => setDetailOpen(false)} style={{ background: "var(--cream)", border: "1px solid var(--border-color)", borderRadius: "50%", width: 36, height: 36, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
-                  <Icon name="close" size={17} color="var(--text-secondary)" />
-                </button>
-              </div>
-            </div>
-            <div style={{ padding: "1.5rem 1.75rem" }}>
-              {/* Anupana table */}
-              <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.5rem" }}>{t("pt.rx.anupana")}</div>
-              <div style={{ border: "1px solid var(--border-color)", borderRadius: "10px", overflow: "hidden", marginBottom: "1.25rem" }}>
-                {rx.medicines.map((m, i) => (
-                  <div key={i} style={{ display: "flex", justifyContent: "space-between", padding: "0.65rem 1rem", borderBottom: i < rx.medicines.length - 1 ? "1px solid var(--border-color)" : "none", fontSize: "0.845rem" }}>
-                    <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>{m.name}</span>
-                    <span style={{ color: "var(--text-secondary)" }}>{t("pt.rx.anupana")}: {m.anupana}</span>
+      {prescriptions.length === 0 ? (
+        <Card style={{ padding: "2rem", textAlign: "center", color: "var(--text-muted)" }}>
+          No prescriptions found.
+        </Card>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+          {prescriptions.map((p) => (
+            <Card key={p.id} style={{ padding: "1.5rem" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "1rem", flexWrap: "wrap" }}>
+                <div>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", marginBottom: "0.35rem" }}>
+                    <h3 style={{ fontFamily: "'Lora', serif", fontSize: "1.1rem", fontWeight: 600, color: "var(--text-primary)" }}>
+                      {p.medicine}
+                    </h3>
+                    <Badge label={p.dosage || "Prescription"} color="gold" />
                   </div>
-                ))}
-              </div>
-              {[[t("pt.rx.overview"), rx.detailInfo.overview], [t("pt.rx.procedures"), rx.detailInfo.procedure], [t("pt.rx.contraindications"), rx.detailInfo.contraindications], [t("pt.rx.pathya"), rx.detailInfo.pathya], [t("pt.rx.apathya"), rx.detailInfo.apathya], [t("pt.rx.notes"), rx.detailInfo.notes]].map(([k, v]) => (
-                <div key={k} style={{ marginBottom: "1.1rem" }}>
-                  <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--gold)", fontWeight: 600, marginBottom: "0.25rem" }}>{k}</div>
-                  <div style={{ color: "var(--text-primary)", fontSize: "0.875rem", lineHeight: 1.65 }}>{v}</div>
+                  <div style={{ fontSize: "0.82rem", color: "var(--text-secondary)", marginBottom: "0.25rem" }}>
+                    <strong>Dosage:</strong> {p.dosage} · <strong>Frequency:</strong> {p.frequency} · <strong>Duration:</strong> {p.duration}
+                  </div>
+                  {p.instructions && (
+                    <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
+                      <strong>Instructions:</strong> {p.instructions}
+                    </div>
+                  )}
+                  {p.notes && (
+                    <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
+                      <strong>Notes:</strong> {p.notes}
+                    </div>
+                  )}
+                  <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", marginTop: "0.5rem" }}>
+                    Prescribed by {p.doctorName || "Doctor"} {p.hospitalName ? `(${p.hospitalName})` : ""} · {p.prescriptionDate}
+                  </div>
                 </div>
-              ))}
-              <div style={{ background: "var(--parchment)", borderRadius: "10px", padding: "0.875rem 1.25rem", display: "flex", alignItems: "center", gap: "0.6rem" }}>
-                <Icon name="calendar" size={15} color="var(--forest)" />
-                <span style={{ fontSize: "0.85rem", color: "var(--text-secondary)" }}>{t("pt.rx.followUpDate")}: <strong style={{ color: "var(--forest)" }}>{rx.detailInfo.followup}</strong></span>
+
+                <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+                  <button
+                    type="button"
+                    className="btn-outline"
+                    style={{ fontSize: "0.78rem", padding: "0.4rem 0.8rem" }}
+                    onClick={() => setSelectedRx(p)}
+                  >
+                    View Details
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    style={{ fontSize: "0.78rem", padding: "0.4rem 0.8rem", display: "inline-flex", alignItems: "center", gap: "0.4rem" }}
+                    onClick={() => handlePrint(p)}
+                  >
+                    <Icon name="printer" size={14} color="var(--cream)" />
+                    Print
+                  </button>
+                </div>
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      {/* Details Modal */}
+      {selectedRx && (
+        <div className="modal-overlay" onClick={() => setSelectedRx(null)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 640 }}>
+            <div style={{ padding: "1.5rem", borderBottom: "1px solid var(--border-color)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <h2 style={{ fontFamily: "'Lora', serif", fontSize: "1.25rem", fontWeight: 600 }}>
+                  Prescription Details
+                </h2>
+                <p style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
+                  {selectedRx.prescriptionId || selectedRx.id} · {selectedRx.prescriptionDate}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedRx(null)}
+                style={{ background: "none", border: "none", cursor: "pointer", fontSize: "1.2rem", color: "var(--text-muted)" }}
+              >
+                ×
+              </button>
+            </div>
+
+            <div style={{ padding: "1.5rem", display: "grid", gap: "1rem" }}>
+              <div>
+                <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--text-secondary)", fontWeight: 600 }}>Medicine</span>
+                <div style={{ fontWeight: 600, fontSize: "1rem", marginTop: "0.2rem" }}>{selectedRx.medicine}</div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "1rem" }}>
+                <div>
+                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--text-secondary)", fontWeight: 600 }}>Dosage</span>
+                  <div style={{ fontSize: "0.85rem", marginTop: "0.2rem" }}>{selectedRx.dosage || "—"}</div>
+                </div>
+                <div>
+                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--text-secondary)", fontWeight: 600 }}>Frequency</span>
+                  <div style={{ fontSize: "0.85rem", marginTop: "0.2rem" }}>{selectedRx.frequency || "—"}</div>
+                </div>
+                <div>
+                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--text-secondary)", fontWeight: 600 }}>Duration</span>
+                  <div style={{ fontSize: "0.85rem", marginTop: "0.2rem" }}>{selectedRx.duration || "—"}</div>
+                </div>
+              </div>
+              {selectedRx.instructions && (
+                <div>
+                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--text-secondary)", fontWeight: 600 }}>Instructions</span>
+                  <div style={{ fontSize: "0.85rem", marginTop: "0.2rem", lineHeight: 1.5 }}>{selectedRx.instructions}</div>
+                </div>
+              )}
+              {selectedRx.notes && (
+                <div>
+                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--text-secondary)", fontWeight: 600 }}>Clinical Notes</span>
+                  <div style={{ fontSize: "0.85rem", marginTop: "0.2rem", lineHeight: 1.5 }}>{selectedRx.notes}</div>
+                </div>
+              )}
+              <div style={{ borderTop: "1px solid var(--border-color)", paddingTop: "1rem", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
+                  Doctor: <strong>{selectedRx.doctorName || "Doctor"}</strong>
+                </div>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  style={{ fontSize: "0.82rem", display: "inline-flex", alignItems: "center", gap: "0.4rem" }}
+                  onClick={() => handlePrint(selectedRx)}
+                >
+                  <Icon name="printer" size={15} color="var(--cream)" />
+                  Print Prescription
+                </button>
               </div>
             </div>
           </div>
@@ -1250,8 +2836,8 @@ function AbhaProfile({ onViewRecords }: { onViewRecords: () => void }) {
             <span style={{ fontFamily: "'Lora', serif", fontSize: "1.4rem", fontWeight: 700, color: "var(--cream)" }}>AM</span>
           </div>
           <div>
-            <div style={{ fontFamily: "'Lora', serif", fontSize: "1.2rem", fontWeight: 600, color: "var(--text-primary)" }}>Aarav Mehta</div>
-            <div style={{ color: "var(--text-muted)", fontSize: "0.82rem", marginTop: "0.1rem" }}>{t("pt.pro.patientId")}: AYU-2026-00126</div>
+            <div style={{ fontFamily: "'Lora', serif", fontSize: "1.2rem", fontWeight: 600, color: "var(--text-primary)" }}>{auth.currentUser?.displayName || "Patient"}</div>
+            <div style={{ color: "var(--text-muted)", fontSize: "0.82rem", marginTop: "0.1rem" }}>{t("pt.pro.patientId")}: {auth.currentUser?.uid || "N/A"}</div>
             <Badge label={t("pt.pro.activePatient")} color="sage" />
           </div>
         </div>
@@ -1395,6 +2981,270 @@ function PatientSettings({ onLogout }: { onLogout: () => void }) {
     </div>
   );
 }
+function Timeline() {
+  const patientId = auth.currentUser?.uid || "";
+
+  const [events, setEvents] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    async function loadTimeline() {
+      if (!patientId) {
+        setEvents([]);
+        setLoading(false);
+        return;
+      }
+      try {
+        const [records, prescriptions, appointments] =
+          await Promise.all([
+            getPatientMedicalRecords(patientId),
+            getPatientPrescriptions(patientId),
+            getPatientAppointments(patientId),
+          ]);
+
+        const timelineEvents = [
+          ...records.map((record) => ({
+            id: `record-${record.id}`,
+            type: "Medical Record",
+            title:
+              record.title ||
+              record.chiefComplaint ||
+              "Medical Consultation",
+            description:
+              record.diagnosis ||
+              record.medicalHistory ||
+              record.notes ||
+              "",
+            date: record.visitDate,
+            doctor: record.doctorName || "Doctor",
+          })),
+
+          ...prescriptions.map((prescription) => ({
+            id: `prescription-${prescription.id}`,
+            type: "Prescription",
+            title: prescription.medicine || "Prescription",
+            description:
+              `${prescription.dosage || ""} ${
+                prescription.frequency || ""
+              } ${prescription.duration || ""}`.trim(),
+            date: prescription.prescriptionDate,
+            doctor: prescription.doctorName || "Doctor",
+          })),
+
+          ...appointments.map((appointment) => ({
+            id: `appointment-${appointment.id}`,
+            type: "Appointment",
+            title: "OPD Appointment",
+            description: appointment.status,
+            date: appointment.appointmentDate,
+            doctor:
+              appointment.doctorName || "Doctor",
+            time: appointment.appointmentTime,
+          })),
+        ];
+
+        timelineEvents.sort(
+          (a, b) =>
+            new Date(b.date).getTime() -
+            new Date(a.date).getTime()
+        );
+
+        setEvents(timelineEvents);
+      } catch (error) {
+        console.error(
+          "Failed to load timeline:",
+          error
+        );
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    loadTimeline();
+  }, []);
+
+  return (
+    <div style={{ padding: "2.5rem" }}>
+      <SectionHeader
+        title="Medical Timeline"
+        sub="Your complete medical journey in chronological order"
+      />
+
+      <Card style={{ padding: "1.5rem" }}>
+        {loading ? (
+          <div
+            style={{
+              padding: "2rem",
+              textAlign: "center",
+              color: "var(--text-muted)",
+            }}
+          >
+            Loading timeline...
+          </div>
+        ) : events.length === 0 ? (
+          <div
+            style={{
+              padding: "2rem",
+              textAlign: "center",
+              color: "var(--text-muted)",
+            }}
+          >
+            No medical events found.
+          </div>
+        ) : (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+            }}
+          >
+            {events.map((event, index) => (
+              <div
+                key={event.id}
+                style={{
+                  display: "flex",
+                  gap: "1rem",
+                  paddingBottom:
+                    index === events.length - 1
+                      ? 0
+                      : "1.5rem",
+                }}
+              >
+                {/* Timeline line */}
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    width: "20px",
+                  }}
+                >
+                  <div
+                    style={{
+                      width: "12px",
+                      height: "12px",
+                      borderRadius: "50%",
+                      background: "var(--forest)",
+                      marginTop: "5px",
+                      flexShrink: 0,
+                    }}
+                  />
+
+                  {index !== events.length - 1 && (
+                    <div
+                      style={{
+                        width: "2px",
+                        flex: 1,
+                        background:
+                          "var(--border-color)",
+                        marginTop: "4px",
+                      }}
+                    />
+                  )}
+                </div>
+
+                {/* Event */}
+                <div
+                  style={{
+                    flex: 1,
+                    paddingBottom:
+                      index === events.length - 1
+                        ? 0
+                        : "0.5rem",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent:
+                        "space-between",
+                      alignItems: "flex-start",
+                      gap: "1rem",
+                    }}
+                  >
+                    <div>
+                      <span
+                        style={{
+                          fontSize: "0.68rem",
+                          fontWeight: 600,
+                          textTransform:
+                            "uppercase",
+                          letterSpacing: "0.05em",
+                          color:
+                            "var(--forest)",
+                        }}
+                      >
+                        {event.type}
+                      </span>
+
+                      <h3
+                        style={{
+                          fontFamily:
+                            "'Lora', serif",
+                          fontSize: "1rem",
+                          margin:
+                            "0.25rem 0",
+                          color:
+                            "var(--text-primary)",
+                        }}
+                      >
+                        {event.title}
+                      </h3>
+
+                      {event.description && (
+                        <p
+                          style={{
+                            fontSize:
+                              "0.8rem",
+                            color:
+                              "var(--text-secondary)",
+                            margin: 0,
+                            lineHeight: 1.5,
+                          }}
+                        >
+                          {event.description}
+                        </p>
+                      )}
+
+                      <p
+                        style={{
+                          fontSize:
+                            "0.75rem",
+                          color:
+                            "var(--text-muted)",
+                          marginTop:
+                            "0.35rem",
+                        }}
+                      >
+                        {event.doctor}
+                        {event.time
+                          ? ` · ${event.time}`
+                          : ""}
+                      </p>
+                    </div>
+
+                    <span
+                      style={{
+                        fontSize:
+                          "0.72rem",
+                        color:
+                          "var(--text-muted)",
+                        whiteSpace:
+                          "nowrap",
+                      }}
+                    >
+                      {event.date}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
 
 /* ─── Portal Root ─── */
 export default function PatientPortal({ onLogout }: Props) {
@@ -1406,17 +3256,32 @@ export default function PatientPortal({ onLogout }: Props) {
     { id: "appointments", label: t("nav.appointments"), icon: "calendar" },
     { id: "records", label: t("nav.myRecords"), icon: "file" },
     { id: "prescriptions", label: t("nav.prescriptions"), icon: "pill" },
+    { id: "timeline", label: "Timeline", icon: "clock" },
     { id: "documents", label: t("nav.documentsLab"), icon: "upload" },
     { id: "profile", label: t("nav.abhaProfile"), icon: "user" },
     { id: "settings", label: t("nav.settings"), icon: "settings" },
   ];
 
   return (
-    <PortalLayout userLabel="Aarav Mehta" userSub={t("portal.patient") + " · AYU-2026-00126"} userInitials="AM" navItems={navItems} activeSection={section} onSelect={s => setSection(s as Section)} onLogout={onLogout}>
+<PortalLayout
+  userLabel={auth.currentUser?.displayName || "Patient"}
+  userSub={t("portal.patient") + " · " + (auth.currentUser?.uid || "N/A")}
+  userInitials={(auth.currentUser?.displayName || "P")
+    .split(" ")
+    .map(name => name[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase()}
+  navItems={navItems}
+  activeSection={section}
+  onSelect={s => setSection(s as Section)}
+  onLogout={onLogout}
+>
       {section === "dashboard" && <Dashboard onGo={setSection} />}
       {section === "appointments" && <PatientAppointments />}
       {section === "records" && <MyRecords />}
       {section === "prescriptions" && <Prescriptions />}
+      {section === "timeline" && <Timeline />}
       {section === "documents" && <Documents />}
       {section === "profile" && <AbhaProfile onViewRecords={() => setSection("records")} />}
       {section === "settings" && <PatientSettings onLogout={onLogout} />}

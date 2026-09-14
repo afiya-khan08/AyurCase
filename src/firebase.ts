@@ -9,7 +9,7 @@ const firebaseConfig = {
   projectId: "sih2026-be957",
   storageBucket: "sih2026-be957.firebasestorage.app",
   messagingSenderId: "976897308141",
-  appId: "1:976897308141:web:738a84a92029398765e3e4",
+  appId: "1:976897308141:web:738a8492029398765e3a4",
   measurementId: "G-92W7SB26EP"
 };
 
